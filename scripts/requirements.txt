@@ -1,0 +1,8 @@
+datasets
+pyarrow
+deep-translator
+google-genai
+python-dotenv
+openai
+anthropic
+requests
