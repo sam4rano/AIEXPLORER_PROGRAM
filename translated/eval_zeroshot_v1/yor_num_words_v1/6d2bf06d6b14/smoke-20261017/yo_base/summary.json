@@ -1,0 +1,46 @@
+{
+  "meta": {
+    "temperature": 0.1,
+    "max_completion_tokens": 1024,
+    "reasoning_effort_override": null,
+    "condition": "yo_base",
+    "run_tag": "smoke-20261017",
+    "prompt_version": "yor-polymath-prompts-v1",
+    "data_variant": "yor_num_words_v1",
+    "dataset_sha256": "6d2bf06d6b14f0691de8aeabcef521e375af07a00160b39f6c1540d7c7b73eb2",
+    "generated": "2026-10-17T02:10:24.841364"
+  },
+  "models": [
+    {
+      "model_key": "gpt-oss-20b",
+      "n": 4,
+      "errors": 0,
+      "no_boxed": 3,
+      "truncated": 2,
+      "per_level": {
+        "low": {
+          "n": 1,
+          "correct": 0,
+          "acc": 0.0
+        },
+        "medium": {
+          "n": 1,
+          "correct": 0,
+          "acc": 0.0
+        },
+        "high": {
+          "n": 1,
+          "correct": 0,
+          "acc": 0.0
+        },
+        "top": {
+          "n": 1,
+          "correct": 0,
+          "acc": 0.0
+        }
+      },
+      "overall_acc": 0.0,
+      "dw_acc": 0.0
+    }
+  ]
+}
