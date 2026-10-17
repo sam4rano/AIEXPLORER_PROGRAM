@@ -1,133 +1,167 @@
-# PluraMath Yoruba Translation Pipeline
+# Yorùbá Mathematical Reasoning Evaluation
 
-Translating the English PolyMath dataset to Yoruba for the PluraMath multilingual math benchmark.
+This project evaluates how language models solve mathematical word problems in Yorùbá, with a focus on number representation, reasoning-language prompts, and errors that ordinary final-answer accuracy can hide. The core benchmark is the 500-item English PolyMath set translated into Yorùbá and divided across four difficulty levels.
 
-## Approach
+The study follows PluraMath's benchmark structure and scoring, then adds Yorùbá-focused analyses. It does not claim to be the first evaluation of Yorùbá mathematical reasoning: existing work includes Yorùbá numerical probes and the multilingual MGSM-Pro benchmark.
 
-The key challenge is that math problems contain LaTeX (`$...$`, `\frac`, `\triangle`, etc.) which must be preserved exactly, while the surrounding English text must be translated fluently to Yoruba.
+## Research questions
 
-### What we tried
+1. How does mathematical accuracy vary across low, medium, high, and top difficulty in Yorùbá compared with the English source?
+2. How accurately do models solve Yorùbá mathematical word problems when numbers are expressed as Yorùbá number words?
+3. How do Base, Yorùbá-reasoning, English-reasoning, and backtranslated-English prompts affect accuracy, language use, and consistency?
+4. Which failures come from understanding the Yorùbá number phrase, extracting operands, choosing an operation, calculating, interpreting units, or formatting the final answer?
+5. Are answers and visible explanations stable across Yorùbá prompts and the paired English source items?
 
-| Method | LaTeX Preservation | Yoruba Quality | Verdict |
-|--------|-------------------|----------------|---------|
-| Google Translate free (`deep-translator`) | Poor — corrupted `\begin` → `\bẹrẹ`, `\end` → `\opin`, inserted spaces in math mode | Good | Good Yoruba, broken LaTeX |
-| Gemini API (`gemini-2.0-flash`) | N/A | N/A | Free tier quota exhausted |
-| HF Gemma-3-27b (serverless) | Excellent — all commands intact | Poor — unnatural "Yoruba-shaped" text | Good LaTeX, bad Yoruba |
-| HF Qwen2.5-72B (serverless) | Good — mostly intact | Poor — gibberish or English fallback | Same issue |
+## Benchmark and active data field
 
-### What worked: **Google Translate + LaTeX Restoration**
+`translated/yor_all_new.csv` is the source master. It currently contains the 500 standard IDs plus a supplementary `low-en-500` row. The initial evaluation uses the corrected Yorùbá number-word text from `yor_num_translated`; it does not compare the mixed `question_yor` rendering in this run.
 
-The final pipeline combines the strengths of both approaches:
+Run the preparation script to build an explicit evaluation view:
 
-```
-English Source ──┬──> Google Translate ──> Fluent Yoruba (broken LaTeX)
-                 │
-                 └──> Extract LaTeX spans ──> Pristine LaTeX
-                                     │
-                                     ▼
-                          ┌─────────────────────┐
-                          │  LaTeX Restoration   │
-                          │  (07_restore_latex)  │
-                          └─────────────────────┘
-                                     │
-                                     ▼
-                          Fluent Yoruba + Correct LaTeX
+```bash
+python scripts/17_prepare_yoruba_eval.py
 ```
 
-**Why this works:** LaTeX math expressions (`$x^2$`, `\frac{1}{2}`, etc.) are language-independent. By extracting them from the English source and transplanting them into the Google-translated Yoruba at the corresponding positions, we get fluent Yoruba with mathematically correct notation.
+It writes:
+
+- `translated/yor_all_eval_v1.csv` — exactly 500 standard IDs, 125 per level, with the active Yorùbá field named `question_yor_num_words`.
+- `translated/yor_all_eval_v1_cleaning_report.json` — excluded IDs and every text cleanup recorded.
+
+The evaluation file contains:
+
+| Field | Source | Meaning |
+|---|---|---|
+| `question_yor_num_words` | `yor_num_translated` | Active Yorùbá evaluation input, with exact repeated Yorùbá word glosses in parentheses removed. |
+| `question_en` | `question` | English reference condition. |
+
+The preparation step cleans only text derived from `yor_num_translated`; it removes an immediately repeated Yorùbá word in parentheses, such as `méjì (méjì)`. It keeps mathematical parentheses, LaTeX, English glosses, and other parenthetical text. It does not modify either source Yorùbá column in `yor_all_new.csv`. The report records three duplicate word-gloss removals and excludes `low-en-500`.
+
+The evaluation file is an explicit 500-item view, not a replacement for the source master. The mixed `question_yor` variant remains available in the source but is out of scope for this first run. The number-word text has not yet had a full Yorùbá-speaker audit, so report that limitation and avoid claims based on a controlled comparison between number forms.
+
+## Prompt protocol
+
+The prompts follow PluraMath's Base and language-pivot comparisons, with Yorùbá-CoT added to separate the effect of asking for steps from the requested reasoning language. The condition names below are the evaluator's CLI values.
+
+| Condition | Problem text | Reasoning instruction |
+|---|---|---|
+| Base (`yo_base`) | Yorùbá | No language constraint; observe the language the model uses. |
+| Yorùbá-CoT (`yo_cot`) | Yorùbá | Ask for brief solution steps in Yorùbá. |
+| English-CoT (`yo_en_cot`) | Yorùbá | Ask for brief solution steps in English. |
+| Backtranslated (`yo_backtranslated`) | Yorùbá input translated to English using a fixed documented MT system | English prompt; no extra reasoning-language constraint. Requires `question_en_backtranslated`. |
+| English baseline (`en_base`, `en_cot`) | Original English source | Run Base-style and English-CoT-style instructions. |
+
+Keep the final-answer instruction and answer extraction convention consistent across conditions. The English-CoT and Yorùbá-CoT instructions should differ only in the requested reasoning language. Compare the original English item with its backtranslation to expose translation effects.
+
+**Implementation status:** `scripts/13_evaluate_zeroshot.py` now loads `yor_all_eval_v1.csv`, accepts one explicit condition per run, records the condition and dataset hash with each response, and separates resumable output by dataset version and condition. It implements Base, Yorùbá-CoT, English-CoT, backtranslated-English, English Base, and English-CoT prompts. Backtranslated-English requires a `question_en_backtranslated` column, generated by `scripts/18_backtranslate_yoruba_eval.py` using Google Translate with math spans protected. The common completion cap is 8,192 tokens; provider-specific hidden reasoning controls are disabled.
+
+Prepare the active dataset and, when running the backtranslated condition, generate the optional English backtranslation column:
+
+```bash
+venv/bin/python scripts/17_prepare_yoruba_eval.py
+venv/bin/python scripts/18_backtranslate_yoruba_eval.py  # needed only for yo_backtranslated
+```
+
+Use a separate smoke tag to keep engineering samples out of the main evaluation outputs:
+
+```bash
+venv/bin/python scripts/13_evaluate_zeroshot.py --condition yo_base --model gpt-oss-20b --limit 1 --run-tag smoke
+```
+
+The runner writes item-level JSONL and a condition summary under `translated/eval_zeroshot_v1/`. The default `main` tag is reserved for the evaluation run.
+
+## Yorùbá-focused analyses
+
+These additions extend the shared benchmark protocol while keeping the model roster capped at 12 distinct zero-shot models. See [`model_to_eval.md`](model_to_eval.md) for the proposed roster and backend assignments.
+
+### 1. Yorùbá-specific error taxonomy
+
+For a reviewed sample of wrong or malformed answers, annotate the main failure type:
+
+- Yorùbá numeral phrase interpreted incorrectly
+- Number or operand omitted/misread
+- Mathematical operation selected incorrectly
+- Calculation error
+- Unit, currency, decimal, or fraction error
+- Correct result obscured by answer-format or `\\boxed{}` extraction failure
+
+Keep model answer accuracy separate from these human error labels.
+
+### 2. Robustness and consistency
+
+Use matched IDs to measure whether each model remains correct across prompt conditions and the English source. Report answer consistency separately from correctness: identical answers can still be identically wrong. Number-form comparisons are deferred; MGSM-Pro already studies digit/name/context instantiation robustness and includes Yorùbá.
+
+### 3. Yorùbá-speaker review of visible explanations
+
+Have Yorùbá speakers assess a stratified subset for language compliance, number interpretation, mathematical validity of the displayed steps, and consistency between the displayed explanation and final answer. Use independent reviewers with adjudication for disagreements, and report agreement. These labels describe generated explanations; they do not establish access to a model's internal reasoning.
+
+## Models
+
+The current plan is at most **12 distinct zero-shot models**, spanning small, mid-size, and large open-weight models plus closed-source APIs. All are registered through OpenRouter so the harness uses one request path; each returned record stores the requested model ID and any provider metadata returned by the service. Provider routing can vary. The IDs are listed in [`model_to_eval.md`](model_to_eval.md); API access and per-model response behavior still need a smoke run. The planned `tiny-aya-yor-sft` fine-tune is a later, separately reported experiment.
+
+## Metrics and workbook
+
+Primary scores:
+
+- Accuracy per level: low, medium, high, and top.
+- Overall exact-match accuracy on the extracted final `\\boxed{}` answer.
+- Difficulty-weighted accuracy: `DW-ACC = (a_low + 2*a_medium + 4*a_high + 8*a_top) / 15`.
+
+Report coverage, missing boxed answers, truncations, and API failures alongside accuracy. Do not silently count API failures as wrong answers or silently remove them from the denominator: report attempted items, valid responses, and scored responses separately. Human explanation/error labels are separate from automated exact-match metrics.
+
+The workbook should include:
+
+1. **Overview:** model × condition summaries with four per-level accuracies, overall accuracy, and DW-ACC.
+2. **Level scores:** one row per condition and difficulty, with each model as a column.
+3. **Item results:** one row per ID × model × data variant × prompt condition, with expected/extracted answer, correctness, status, truncation, and run metadata.
+4. **Human review:** the reviewed sample, rubric labels, annotator IDs, adjudication, and agreement summary.
+5. **Protocol:** model/checkpoint IDs, provider, prompt version, dataset version, token cap, and run timestamps.
+
+Keep raw model responses in JSONL and link them by run/item ID from the workbook.
+
+## Evaluation stages
+
+1. **Prepare and identify data.** Generate `yor_all_eval_v1.csv`, verify all 500 IDs and the active `question_yor_num_words` field, and record the dataset hash. A full language audit is deferred for this initial run and must be disclosed.
+2. **Freeze the protocol.** Finalize model IDs, prompt text, backtranslation system for the backtranslation condition, token cap, scoring rules, and human rubric before looking at the sealed evaluation scores.
+3. **Smoke test.** Use a small, difficulty-balanced sample to verify model access, each selected prompt path, answer extraction, scoring, and JSONL output. Treat these results as engineering checks.
+4. **Pilot.** Run a preselected small model subset and sample size across all planned conditions. Label results exploratory; use the pilot to find pipeline or rubric issues, not to select a winning prompt on the final test items.
+5. **Full evaluation.** Run the frozen conditions on all 500 IDs for selected models, keep item-level outputs, and report paired prompt and language-reference differences with uncertainty intervals.
+6. **Analyze and write up.** Include model/level scores, prompt effects, human-reviewed error categories, limitations, and data provenance.
+
+## Project status (2026-10-17)
+
+- Translation and post-editing artifacts exist; `yor_all_new.csv` is the source master, not yet the frozen evaluation file.
+- `scripts/17_prepare_yoruba_eval.py` produces a 500-row evaluation view with the single active Yorùbá field `question_yor_num_words` and a cleaning report without modifying the source master.
+- Previous pilot result files were removed at the user's request. A four-item `gpt-oss-20b` API smoke reached OpenRouter, but used a deliberately low 1,024-token cap: three outputs were truncated or had no extractable boxed answer. It is isolated under the `smoke-20261017` tag and is not benchmark evidence.
+- Script 13 now loads the prepared CSV and supports six run conditions. Backtranslated English still needs to be added to the evaluation CSV before that condition can run.
+- The 12-model registry uses OpenRouter IDs, including a current DeepSeek R1 Distill Qwen 32B endpoint in place of the retiring Llama 70B endpoint. Availability, API credentials, and response behavior remain to be confirmed by smoke run.
+- Full Yorùbá-speaker review is deferred for this initial run; results must be described as exploratory on the current translated dataset.
+
+## Related research and positioning
+
+- [PluraMath](https://arxiv.org/abs/2607.05992) — four-level benchmark, three prompting settings, exact-match boxed-answer accuracy, and DW-ACC.
+- [MGSM-Pro](https://arxiv.org/abs/2601.21225) — multilingual robustness to digit/name/context instantiations; includes Yorùbá.
+- [Yorùbá Numerical Probes](https://www.mdpi.com/2076-3417/15/8/4459) — direct prior work on Yorùbá arithmetic and number-system probes.
+- [Linguistic analysis of Yorùbá numerals](https://doi.org/10.1080/10228195.2013.857362) — describes Yorùbá numeral structure and counting patterns.
+- [Multilingual CoT faithfulness and consistency evaluation](https://aclanthology.org/2026.findings-eacl.276/) — motivates separating answer accuracy, language compliance, consistency, and explanation assessment.
 
 ## Scripts
 
 | Script | Purpose |
-|--------|---------|
-| `01_download_datasets.py` | Download PolyMath EN and AfriMGSM Yoruba from HuggingFace Hub |
-| `02_convert_to_csv.py` | Convert Arrow datasets to CSV |
-| `03_translate_polymath_to_yoruba.py` | Google Translate pass (generates first translation) |
-| `04_translate_with_hf.py` | HuggingFace model translation (not used in final pipeline) |
-| `05_validate_latex.py` | Check balanced `$` delimiters, translated commands, LaTeX mismatches |
-| `06_evaluate_models.py` | Run first question per difficulty through LLMs with `\boxed{}` prompt |
-| `07_restore_latex.py` | **Key script** — copy LaTeX from English source into Google-translated Yoruba |
+|---|---|
+| `01_download_datasets.py` | Download PolyMath English and AfriMGSM Yorùbá references |
+| `02_convert_to_csv.py` | Convert source datasets to CSV |
+| `03_translate_polymath_to_yoruba.py` | Initial Google Translate pass |
+| `04_translate_with_hf.py` | Hugging Face translation experiments |
+| `05_validate_latex.py` | Check math delimiters and LaTeX preservation |
+| `06_evaluate_models.py` | Early prompt proof-of-concept |
+| `07_restore_latex.py` | Earlier Google Translate LaTeX restoration workflow |
+| `08_extract_latex.py`–`12_cleanup_degenerate.py` | DeepMath extraction, translation, assembly, and cleanup |
+| `13_evaluate_zeroshot.py` | Zero-shot harness for prepared data, six explicit prompt conditions, resumable per-condition outputs |
+| `14_retranslate_polymath_openrouter.py` | Placeholder-protected OpenRouter translation |
+| `17_prepare_yoruba_eval.py` | Prepare 500-row evaluation view with `question_yor_num_words` and cleanup report |
+| `18_backtranslate_yoruba_eval.py` | Add a cached, LaTeX-protected Google Translate backtranslation column |
 
-## Step-by-step Process
-
-### Phase 1: Translation
-
-```bash
-# 1. Download datasets
-python scripts/01_download_datasets.py
-
-# 2. Convert to CSV
-python scripts/02_convert_to_csv.py
-
-# 3. Google Translate English → Yoruba (first pass)
-python scripts/03_translate_polymath_to_yoruba.py
-
-# 4. Restore LaTeX from English sources
-python scripts/07_restore_latex.py
-```
-
-Output: `polymath_yor_{top,high,medium,low}.csv` with columns:
-- `id` — original PolyMath ID
-- `question` — English source text
-- `question_yor` — Yoruba translation with corrected LaTeX
-- `answer` — numeric/LaTeX answer (unchanged)
-
-### Phase 2: Translation Check
-
-```bash
-# Validate LaTeX integrity
-python scripts/05_validate_latex.py
-```
-
-This checks each row for:
-- Unbalanced `$`, `$$`, `\(\)`, `\[\]` delimiters
-- Translated LaTeX commands (e.g., `\begin` → `\bẹrẹ`)
-- Bad spacing inside math mode
-- LaTeX commands missing from or added to the translation
-
-Results saved to `validation_report.json`.
-
-### Phase 3: Reasoning Proof-of-Concept
-
-```bash
-# Evaluate first question per difficulty with base prompt
-python scripts/06_evaluate_models.py --model hf
-
-# English baseline
-python scripts/06_evaluate_models.py --model hf --en
-
-# All available backends (needs API keys in .env)
-python scripts/06_evaluate_models.py --all
-```
-
-Supported backends: `openai` (GPT-4o, o3-mini), `gemini`, `claude`, `hf` (Qwen, Gemma).
-
-Prompt format:
-```
-{question}
-
-Ṣe akiyesi: Jọwọ fi idahun ikẹhin sinu $\boxed{}$
-```
-
-### Phase 4 (Optional): Instruction-Tuning Comparison
-
-Compare prompting vs instruction-tuning using [DeepMath-103K](https://huggingface.co/datasets/zwhe99/DeepMath-103K) translated math instructions.
-
-## Validation Results (After Restoration)
-
-| Split | Rows | Rows with Issues | Translated Commands |
-|-------|------|-----------------|-------------------|
-| top | 125 | 66 (52.8%) | 0 |
-| high | 125 | 92 (73.6%) | 0 |
-| medium | 125 | 13 (10.4%) | 0 |
-| low | 125 | 27 (21.6%) | 0 |
-
-**Before restoration**: 13 translated commands in medium alone (`\bẹrẹ`, `\opin`, etc.).
-**After restoration**: 0 translated commands across all splits.
-
-Remaining issues are mostly `$` delimiters from currency symbols (`$2`, `$80,000`), which are ambiguous with LaTeX inline math. These should be addressed during native speaker review.
-
-## Environment Setup
+## Setup
 
 ```bash
 python3 -m venv venv
@@ -135,16 +169,17 @@ source venv/bin/activate
 pip install -r scripts/requirements.txt
 ```
 
-Create `.env` with API keys:
-```
-HF_TOKEN=hf_...           # HuggingFace (required for evaluation)
-GEMINI_API_KEY=...        # (optional)
-OPENAI_API_KEY=sk-...     # (optional)
-ANTHROPIC_API_KEY=sk-...  # (optional)
+For script 13, create `.env` with an OpenRouter key. Other credentials are used by earlier translation experiments:
+
+```text
+OPENROUTER_API_KEY=...
+HF_TOKEN=...
+GEMINI_API_KEY=...
+OPENAI_API_KEY=...
+ANTHROPIC_API_KEY=...
 ```
 
-## Data Sources
+## Sources
 
-- [PolyMath (English)](https://huggingface.co/datasets/Qwen/PolyMath) — 500 questions across 4 difficulty levels
-- [PluraMath](https://arxiv.org/abs/2607.05992) — Multilingual benchmark paper (Appendix B for stakeholder instructions)
-- [AfriMGSM (Yoruba test)](https://huggingface.co/datasets/masakhane/afrimgsm) — 250 Yoruba math problems for reference
+- [PolyMath English dataset](https://huggingface.co/datasets/Qwen/PolyMath)
+- [AfriMGSM Yorùbá reference](https://huggingface.co/datasets/masakhane/afrimgsm)
