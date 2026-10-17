@@ -1,0 +1,34 @@
+{
+  "source": "translated/yor_all_new.csv",
+  "output": "translated/yor_all_eval_v1.csv",
+  "source_row_count": 501,
+  "standard_benchmark_row_count": 500,
+  "excluded_nonstandard_ids": [
+    "low-en-500"
+  ],
+  "rows_per_split": {
+    "low": 125,
+    "medium": 125,
+    "high": 125,
+    "top": 125
+  },
+  "conditions": {
+    "question_yor_num_words": "Copied from yor_num_translated; exact repeated Yorùbá word glosses in parentheses removed. Other parentheses retained."
+  },
+  "removed_duplicate_word_glosses": 3,
+  "edits": [
+    {
+      "id": "low-en-0",
+      "removed_span": "mẹ́rìndínlógún (mẹ́rìndínlógún)"
+    },
+    {
+      "id": "low-en-1",
+      "removed_span": "méjì (méjì)"
+    },
+    {
+      "id": "low-en-3",
+      "removed_span": "mẹ́ta (mẹ́ta)"
+    }
+  ],
+  "source_modified": false
+}
