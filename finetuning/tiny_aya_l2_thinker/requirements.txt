@@ -1,0 +1,8 @@
+torch>=2.6
+transformers>=4.57,<5
+datasets>=4.0,<5
+accelerate>=1.10,<2
+peft>=0.17,<1
+bitsandbytes>=0.47,<1
+safetensors>=0.6
+sentencepiece>=0.2

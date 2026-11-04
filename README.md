@@ -96,7 +96,7 @@ Have Yorùbá speakers assess a stratified subset for language compliance, numbe
 
 ## Models
 
-The current plan is at most **12 distinct zero-shot models**, spanning small, mid-size, and large open-weight models plus closed-source APIs. All are registered through OpenRouter so the harness uses one request path; each returned record stores the requested model ID and any provider metadata returned by the service. Provider routing can vary. The IDs are listed in [`model_to_eval.md`](model_to_eval.md); API access and per-model response behavior still need a smoke run. The planned `tiny-aya-yor-sft` fine-tune is a later, separately reported experiment.
+The current plan is at most **12 distinct zero-shot models**, spanning small, mid-size, and large open-weight models plus closed-source APIs. All are registered through OpenRouter so the harness uses one request path; each returned record stores the requested model ID and any provider metadata returned by the service. Provider routing can vary. The IDs are listed in [`model_to_eval.md`](model_to_eval.md); API access and per-model response behavior still need a smoke run. `tiny-aya-yor-sft` is a separate supervised fine-tuning experiment; its pipeline is in [`finetuning/tiny_aya_l2_thinker/README.md`](finetuning/tiny_aya_l2_thinker/README.md).
 
 ## Metrics and workbook
 
@@ -156,10 +156,88 @@ Keep raw model responses in JSONL and link them by run/item ID from the workbook
 | `06_evaluate_models.py` | Early prompt proof-of-concept |
 | `07_restore_latex.py` | Earlier Google Translate LaTeX restoration workflow |
 | `08_extract_latex.py`–`12_cleanup_degenerate.py` | DeepMath extraction, translation, assembly, and cleanup |
+| `19_translate_deepmath_openrouter_batch.py` | Resumable, LaTeX-protected OpenRouter Batch API translation to `transcription_yoruba` |
 | `13_evaluate_zeroshot.py` | Zero-shot harness for prepared data, six explicit prompt conditions, resumable per-condition outputs |
 | `14_retranslate_polymath_openrouter.py` | Placeholder-protected OpenRouter translation |
 | `17_prepare_yoruba_eval.py` | Prepare 500-row evaluation view with `question_yor_num_words` and cleanup report |
 | `18_backtranslate_yoruba_eval.py` | Add a cached, LaTeX-protected Google Translate backtranslation column |
+
+### DeepMath Yorùbá batch translation
+
+The batch pipeline translates only the English `question` field in
+`translation_deepmath.csv`; the existing `question_yor` is not used. It follows
+the orthography and contextual number-word patterns in `yor_num_translated`,
+masks delimited LaTeX before sending requests, reuses exact duplicate questions,
+and maps completed responses back by stable request ID. Ordinary prose counts,
+quantities, and percentages are requested in Yorùbá number words; exact decimal
+money precision and conventional technical labels are preserved. Number forms
+are selected by grammatical role: counted items use a cardinal after the noun,
+currency uses the number word with the currency noun, frequency uses a frequency
+expression (for example, `ìgbà méje`), and ordinals use forms such as `ìkẹta`
+or `ọjọ́ kẹta` after a noun. The prompt explicitly distinguishes `àádọ́ta`
+(50) from `ọgọ́ta` (60). These are translation instructions, not a guarantee
+that every form is correct; the outputs still need Yorùbá-speaker review. The script
+adds placeholder instructions only when a question contains protected math and
+rejects any leftover placeholder marker. It also audits for digits left in
+ordinary prose. The default export stops when either check flags a row; the
+explicit `--drop-invalid` option creates a subset. These mechanical checks do
+not establish translation quality by themselves. The final CSV has
+`id`, `question`, `transcription_yoruba`, and `final_answer`. The source CSV is
+backed up under `translated/deepmath_work/` before replacement.
+
+Start with a 50-question pilot, then submit the remaining unique questions:
+
+```bash
+venv/bin/python scripts/19_translate_deepmath_openrouter_batch.py --action prepare --pilot 50 --batch-size 50 --run-dir translated/deepmath_work/openrouter_batch/pilot_v4
+venv/bin/python scripts/19_translate_deepmath_openrouter_batch.py --action submit --pilot 50 --run-dir translated/deepmath_work/openrouter_batch/pilot_v4
+venv/bin/python scripts/19_translate_deepmath_openrouter_batch.py --action poll --pilot 50 --run-dir translated/deepmath_work/openrouter_batch/pilot_v4
+```
+
+After reviewing the pilot outputs, prepare and submit the full run. Repeat
+`--action poll` until all parts complete, then export and validate:
+
+```bash
+venv/bin/python scripts/19_translate_deepmath_openrouter_batch.py --action prepare --batch-size 1000 --reuse-cache translated/deepmath_work/openrouter_batch/pilot_v4/translations_cache.jsonl
+venv/bin/python scripts/19_translate_deepmath_openrouter_batch.py --action submit --max-submit-parts 20
+venv/bin/python scripts/19_translate_deepmath_openrouter_batch.py --action poll
+venv/bin/python scripts/19_translate_deepmath_openrouter_batch.py --action export
+```
+
+The API key is read from `OPENROUTER_API_KEY` or `.env` and is never printed.
+Batch IDs, request IDs, per-request outputs, token usage, and validation reports
+are retained locally for resumability. OpenRouter batch records are remote and
+expire after the provider's retention window.
+`--max-submit-parts` limits each submission pass; repeat `--action submit` to
+continue unsent parts after checking the available balance.
+
+For an intentionally incomplete run, `--action export --drop-invalid` exports
+only rows whose translation exists and whose math placeholders can be restored.
+It removes every source row for an affected unique question, records those
+exclusions in `export_validation_report.json`, and retains prose-number flags
+for later review. The default export remains all-or-nothing and also stops on
+prose-number flags.
+
+The current `translation_deepmath.csv` is a filtered, deduplicated subset with
+101,020 rows and 101,020 unique Yorùbá translations. The export excluded 862
+unique questions (865 source rows) with missing results or invalid math
+placeholders. Deduplication removed 1,137 repeated rows across 1,067 question
+groups. Repeated questions had matching Yorùbá translations; two groups had
+different `final_answer` values, so the first source row was retained. See
+`translated/deepmath_work/openrouter_batch/dedup_report.json` for those cases.
+The post-export audit found 5,839 additional unique translations containing a
+malformed internal placeholder marker. They were repaired: 5,820 questions
+without formula spans were retranslated with the conditional-placeholder
+prompt, while 19 formula-bearing questions were repaired with strict
+placeholder restoration or segmented translation. The current CSV has no
+remaining `MATHPH` markers and target text is NFC-normalized. It retains 4,532
+prose-number flags for later review. Repair details and costs are in
+`translated/deepmath_work/openrouter_batch/no_math_repair_v5/marker_repair_report.json`.
+The original 103,022-row CSV is backed up at
+`translated/deepmath_work/translation_deepmath.pre_openrouter.csv`. The full
+run manifest records the original source hash; restore the backup before
+resuming this run or preparing another full translation run.
+The pre-deduplication CSV is backed up at
+`translated/deepmath_work/translation_deepmath.pre_dedup.csv`.
 
 ## Setup
 
