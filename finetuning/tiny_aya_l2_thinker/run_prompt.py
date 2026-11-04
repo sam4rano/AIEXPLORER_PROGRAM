@@ -78,7 +78,11 @@ def main() -> None:
         enable_thinking=args.thinking,
         return_tensors="pt",
         return_dict=True,
-    ).to(model.device)
+    )
+    # Some tokenizer templates return token_type_ids, but Tiny Aya's
+    # generation model does not accept them.
+    inputs.pop("token_type_ids", None)
+    inputs = inputs.to(model.device)
     generate_args = {
         **inputs,
         "max_new_tokens": args.max_new_tokens,
