@@ -94,30 +94,35 @@ def main() -> None:
     tokenizer = AutoTokenizer.from_pretrained(args.model_id, use_fast=True)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
+    response_marker_ids = tokenizer.encode("<|START_RESPONSE|>", add_special_tokens=False)
+    if not response_marker_ids:
+        raise SystemExit("Tokenizer did not recognize Tiny Aya's <|START_RESPONSE|> marker")
 
     def tokenize_example(example):
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": example["prompt"]},
         ]
-        prompt_ids = tokenizer.apply_chat_template(
-            messages,
-            tokenize=True,
-            add_generation_prompt=True,
-            enable_thinking=False,
-        )
         full_ids = tokenizer.apply_chat_template(
             messages + [{"role": "assistant", "content": example["target"]}],
             tokenize=True,
             add_generation_prompt=False,
             enable_thinking=False,
         )
-        if full_ids[:len(prompt_ids)] != prompt_ids:
+        marker_positions = [
+            index for index in range(len(full_ids) - len(response_marker_ids) + 1)
+            if full_ids[index:index + len(response_marker_ids)] == response_marker_ids
+        ]
+        if not marker_positions:
             raise ValueError(
-                "The model's chat template did not preserve the generation-prompt prefix; "
+                "The model's completed chat template did not include <|START_RESPONSE|>; "
                 "check the Hub template before continuing."
             )
-        if len(full_ids) > args.max_seq_length or len(full_ids) <= len(prompt_ids):
+        # Tiny Aya's generation prompt ends with an empty thinking block, while
+        # a completed assistant message starts its response at this marker.
+        # Supervise the marker and answer, masking the system/user context.
+        target_start = marker_positions[-1]
+        if len(full_ids) > args.max_seq_length or target_start >= len(full_ids) - len(response_marker_ids):
             return {
                 "row_id": example["id"],
                 "input_ids": [],
@@ -125,7 +130,7 @@ def main() -> None:
                 "labels": [],
                 "keep": False,
             }
-        labels = [-100] * len(prompt_ids) + full_ids[len(prompt_ids):]
+        labels = [-100] * target_start + full_ids[target_start:]
         return {
             "row_id": example["id"],
             "input_ids": full_ids,

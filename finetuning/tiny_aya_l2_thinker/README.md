@@ -89,7 +89,8 @@ python finetuning/tiny_aya_l2_thinker/train_qlora.py \
 
 The default is three epochs, 4,096 maximum sequence tokens, per-device batch size
 1, gradient accumulation 16, and learning rate `2e-4`. The script masks user
-prompt tokens from the loss and trains on the assistant answer only. Rows that
+system/user context from the loss and trains the response marker and boxed
+assistant answer. Rows that
 exceed the token cap are skipped, counted, and listed by ID in a run-specific
 `rejected_long_*.csv`. The adapter
 and tokenizer are saved under the run's `adapter/` directory. The internal
