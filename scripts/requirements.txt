@@ -9,3 +9,5 @@ requests
 torch
 transformers
 sentencepiece
+
+openpyxl>=3.1

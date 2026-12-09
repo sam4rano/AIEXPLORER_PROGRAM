@@ -17,7 +17,7 @@ cd ~/AIEXPLORER_PROGRAM
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install vllm openai python-dotenv huggingface_hub
+python -m pip install vllm openai python-dotenv huggingface_hub openpyxl
 mkdir -p logs
 python -m pip freeze > logs/eval-environment.txt
 ```
@@ -84,7 +84,7 @@ source .venv/bin/activate
 python scripts/13_evaluate_zeroshot.py \
   --model local:qwen3-4b-local --condition yo_cot --limit 1 \
   --local-artifact "Qwen/Qwen3-4B@$MODEL_REV BF16" --local-thinking on \
-  --max-tokens 4096 --temperature 0.1 --concurrency 2 --sleep 0 \
+  --max-tokens 5000 --temperature 0.1 --concurrency 2 --sleep 0 \
   --run-tag local-qwen3-4b-bf16-thinking-smoke
 ```
 
@@ -100,7 +100,7 @@ set -o pipefail
 python scripts/13_evaluate_zeroshot.py \
   --model local:qwen3-4b-local --condition yo_cot \
   --local-artifact "Qwen/Qwen3-4B@$MODEL_REV BF16" --local-thinking on \
-  --max-tokens 4096 --temperature 0.1 --concurrency 4 --sleep 0 \
+  --max-tokens 5000 --temperature 0.1 --concurrency 4 --sleep 0 \
   --run-tag local-qwen3-4b-bf16-thinking-500 \
   2>&1 | tee logs/local-qwen3-4b-yo-cot.log
 ```
@@ -173,7 +173,7 @@ jobs survive SSH disconnection without tmux; tmux is useful for monitoring.
 Re-submit identical arguments to resume a run after its allocation ends.
 The launcher pins the checkpoint revision, saves the serving environment,
 uses BF16, enables thinking and separates parsed reasoning from final text.
-The 4,096 output-token budget covers generated reasoning plus the final answer;
+The 5,000 output-token budget covers generated reasoning plus the final answer;
 it can still truncate hard problems. Count length finishes and missing answers.
 
 For larger models, run the existing OpenRouter backend from `.venv`:
@@ -181,11 +181,76 @@ For larger models, run the existing OpenRouter backend from `.venv`:
 ```bash
 python scripts/13_evaluate_zeroshot.py \
   --model ministral-3-14b-reasoning --condition yo_base \
-  --max-tokens 4096 --temperature 0.1 --concurrency 4 \
-  --run-tag larger-openrouter-4k
+  --max-tokens 5000 --temperature 0.1 --concurrency 4 \
+  --run-tag larger-openrouter-5k
 ```
 
 Set OPENROUTER_API_KEY in the project's ignored .env file. No key is needed for
 local runs. `--reasoning-effort none` sends no explicit reasoning-effort control
 on OpenRouter; provider defaults may differ from local thinking mode, so retain
 that distinction in comparisons. This launcher does not add provider pinning.
+
+## tmux and the 5,000-token budget
+
+Start all interactive work in `tmux new -s yor-eval` (or reattach with
+`tmux attach -t yor-eval`). Submit jobs and follow logs from that session.
+Detach with Ctrl-B then D. Slurm owns the batch process, so it also survives
+a terminal disconnect independently of tmux. The launcher requests a maximum
+of 5,000 generated tokens per response, including thinking and final answer.
+Changing the launcher does not change jobs already submitted: cancel the old
+job and resubmit with a fresh tag containing `5k` to avoid mixing budgets.
+
+## Paired numeral evaluation and shareable reports
+
+The batch launcher now uses `--variant both` automatically. Each condition runs
+500 word-version questions and the same 500 mixed-version questions (1,000
+responses per condition). A smoke with limit 1 runs 8 responses per condition,
+24 across the three default conditions. Single variants are `--variant words`
+and `--variant mixed`. The default for direct evaluator calls remains words
+for compatibility with previous commands.
+
+Both sources must be present: `translated/yor_all_eval_v1.csv` (the cleaned
+word version) and `translated/yor_all_new.csv` (original `question_yor`).
+The source has 501 rows; the evaluator selects only the prepared benchmark's
+500 IDs and checks paired answers, ID uniqueness and per-level counts. The
+mixed version already includes some Yorùbá number words; it is not digits-only.
+
+Install report support inside `.venv` before running:
+
+```bash
+python -m pip install -r scripts/cluster/requirements-eval.txt
+```
+
+Each variant/condition directory gets `evaluation.xlsx`, `Summary.csv`,
+`By_level.csv`, `Predictions.csv`, `Notes.csv`, plus raw JSONL and summary JSON.
+The workbook freezes headers, enables filters and wraps text. CSV files retain
+full responses; Excel's 32,767-character cell limit can clip long text, so raw
+JSONL remains the audit source. Formula-like text is escaped on export.
+
+A comparison workbook and CSV tables are saved to
+`translated/eval_zeroshot_v1/paired_reports/RUN_TAG/CONDITION/` after both finish.
+They show paired answers, correctness, errors and counts of questions where
+only one variant succeeds. New mixed-version outputs use a combined hash of
+both input files. Original word-version paths remain compatible.
+
+Use a fresh tag for the paired 5k run. Re-running identical settings resumes;
+changing temperature, token cap, prompt version, artifact identity or thinking
+mode requires a new tag. Malformed JSONL is rejected before append. Independent
+processes must not write the same run/model/condition concurrently.
+
+For example, from tmux on COMA:
+
+```bash
+mkdir -p logs
+sbatch scripts/cluster/eval_small_model.sbatch Qwen/Qwen3-4B paired-qwen3-4b-5k-smoke 1
+# After inspecting smoke outputs, all 500 pairs, yo_base only:
+sbatch scripts/cluster/eval_small_model.sbatch Qwen/Qwen3-4B paired-qwen3-4b-5k-full 0 yo_base
+```
+
+For larger models use the same pairing option with OpenRouter:
+
+```bash
+python scripts/13_evaluate_zeroshot.py --model ministral-3-14b-reasoning \
+  --variant both --condition yo_base --max-tokens 5000 --temperature 0.1 \
+  --concurrency 4 --run-tag paired-ministral-5k
+```

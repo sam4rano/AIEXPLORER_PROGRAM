@@ -54,7 +54,7 @@ for condition in "${CONDITIONS[@]}"; do
   .venv/bin/python scripts/13_evaluate_zeroshot.py \
     --model "local:${MODEL_ID##*/}" --local-base-url "http://127.0.0.1:$PORT/v1" \
     --local-artifact "$MODEL_ID@$MODEL_REV BF16" --local-thinking on \
-    --condition "$condition" --run-tag "$RUN_TAG" \
-    --temperature 0.1 --max-tokens 4096 --concurrency 4 --sleep 0 \
+    --variant both --condition "$condition" --run-tag "$RUN_TAG" \
+    --temperature 0.1 --max-tokens 5000 --concurrency 4 --sleep 0 \
     "${LIMIT_ARGS[@]}"
 done

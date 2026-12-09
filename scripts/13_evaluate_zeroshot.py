@@ -25,6 +25,7 @@ import os
 import random
 import re
 import sys
+import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
@@ -95,13 +96,31 @@ def load_questions(condition: str, limit: int | None = None) -> list[dict]:
     for row in rows:
         if not (row.get(question_field) or "").strip():
             sys.exit(f"{row.get('id')}: empty `{question_field}` for `{condition}`")
+    if DATA_VARIANT == "yor_num_mixed_v1":
+        with (TRANSLATED_DIR / "yor_all_new.csv").open(encoding="utf-8-sig", newline="") as handle:
+            source = list(csv.DictReader(handle))
+        if len({r["id"] for r in source}) != len(source):
+            sys.exit("Duplicate IDs in yor_all_new.csv")
+        lookup = {r["id"]: r for r in source}
+        for row in rows:
+            other = lookup.get(row["id"])
+            if not other or not other.get("question_yor", "").strip():
+                sys.exit(f"{row['id']}: missing original/mixed question")
+            if other["answer"].strip() != row["answer"].strip():
+                sys.exit(f"{row['id']}: paired answer mismatch")
+            row["question_yor_num_words"] = other["question_yor"]
+            row["question_field_source"] = "question_yor"
+    if len({r["id"] for r in rows}) != len(rows):
+        sys.exit("Duplicate benchmark IDs")
+    if len(rows) != 500 or any(sum(r["split"] == level for r in rows) != 125 for level in SPLITS):
+        sys.exit("Expected 500 benchmark questions, 125 per difficulty")
     rows.sort(key=lambda row: (SPLITS.index(row["split"]), row["id"]))
     if limit:
         selected = []
         for split in SPLITS:
             selected.extend([row for row in rows if row["split"] == split][:limit])
         rows = selected
-    return [{**row, "question_tgt": row[question_field], "question_field": question_field}
+    return [{**row, "question_tgt": row[question_field], "question_field": ("question_yor" if DATA_VARIANT == "yor_num_mixed_v1" and condition.startswith("yo_") and condition != "yo_backtranslated" else question_field)}
             for row in rows]
 
 
@@ -371,6 +390,7 @@ def run_one(key: str, entry: dict, q: dict, args) -> dict:
             "served_model": out.get("served_model", entry["model"]),
             "provider": out.get("provider"),
             "local_artifact": entry.get("artifact"), "thinking_mode": entry.get("thinking"),
+                "prompt_version": PROMPT_VERSION,
             "condition": args.condition, "prompt_version": PROMPT_VERSION,
             "temperature": args.temperature, "reasoning_effort": entry.get("effort"),
             "data_variant": DATA_VARIANT,
@@ -412,14 +432,22 @@ def rec_status(rec: dict) -> str:
 def run_model(key: str, entry: dict, questions: list[dict], args) -> Path:
     path = RESULTS_ROOT / DATA_VARIANT / DATASET_SHA256[:12] / args.run_tag / args.condition / f"{key}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    if entry["backend"] == "local" and path.exists():
+    if path.exists():
+        with path.open(encoding="utf-8") as handle:
+            for number, line in enumerate(handle, 1):
+                if line.strip():
+                    try:
+                        json.loads(line)
+                    except json.JSONDecodeError:
+                        raise SystemExit(f"Malformed saved JSONL at {path}:{number}; repair before resuming")
         for previous in load_records(path):
             if any(previous.get(field) != value for field, value in {
                 "local_artifact": entry.get("artifact"), "thinking_mode": entry.get("thinking"),
+                "prompt_version": PROMPT_VERSION,
                 "max_tokens": args.max_tokens, "temperature": args.temperature,
                 "reasoning_effort": entry.get("effort"),
             }.items()):
-                raise SystemExit("Local run settings differ from saved results; use a new --run-tag")
+                raise SystemExit("Run settings differ from saved results; use a new --run-tag")
     done = load_done(path)
     todo = [q for q in questions if q["id"] not in done]
     print(f"\n[{key}] {entry['backend']}:{entry['model']}  "
@@ -496,7 +524,7 @@ def summarize(key: str, records: list[dict]) -> dict:
     stats["truncated"] = sum(1 for r in records if r.get("finish_reason") == "length")
     if stats["n"]:
         scored = [r for r in records if not r.get("error")]
-        stats["overall_acc"] = round(100 * sum(1 for r in scored if r.get("correct")) / len(scored), 1) if scored else None
+        stats["overall_acc"] = round(100 * sum(1 for r in scored if r.get("correct")) / len(records), 1)
         dw = 0.0
         for split in SPLITS:
             pl = stats["per_level"][split]
@@ -527,6 +555,7 @@ def main():
     ap = argparse.ArgumentParser(description="Zero-shot Yorùbá PolyMath evaluation (PluraMath-aligned conditions)")
     ap.add_argument("--model", action="append", dest="models", default=[],
                     help="Registered model key or openrouter:model (repeatable)")
+    ap.add_argument("--variant", choices=("words", "mixed", "both"), default="words")
     ap.add_argument("--group", default="all", choices=list(GROUPS), help="Model group to run")
     ap.add_argument("--local-base-url", default="http://127.0.0.1:8000/v1")
     ap.add_argument("--local-artifact", help="Exact checkpoint revision and precision/quantization for local runs")
@@ -553,6 +582,31 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9._-]+", args.run_tag):
         ap.error("--run-tag may contain only letters, numbers, period, underscore, and hyphen")
 
+    global DATA_VARIANT, DATASET_SHA256
+    if args.variant == "mixed":
+        DATA_VARIANT = "yor_num_mixed_v1"
+        DATASET_SHA256 = hashlib.sha256(DATASET_PATH.read_bytes() +
+            (TRANSLATED_DIR / "yor_all_new.csv").read_bytes()).hexdigest()
+    if args.limit is not None and args.limit <= 0:
+        ap.error("--limit must be positive; omit it for all 500 questions")
+    if args.max_tokens <= 0 or args.concurrency <= 0 or args.sleep < 0:
+        ap.error("Token cap/concurrency must be positive and sleep nonnegative")
+    if args.variant == "both":
+        # Validate both sources before spending on either variant.
+        load_questions(args.condition, limit=args.limit)
+        DATA_VARIANT = "yor_num_mixed_v1"
+        load_questions(args.condition, limit=args.limit)
+        DATA_VARIANT = "yor_num_words_v1"
+        for variant in ("words", "mixed"):
+            child_args = [a for a in sys.argv[1:]]
+            for i, arg in enumerate(child_args):
+                if arg == "--variant": child_args[i + 1] = variant
+                elif arg.startswith("--variant="): child_args[i] = "--variant=" + variant
+            subprocess.run([sys.executable, str(Path(__file__).resolve()), *child_args], check=True)
+        if not args.dry_run:
+            from eval_reports import export_paired
+            export_paired(RESULTS_ROOT, args.run_tag, args.condition)
+        return
     models = resolve_models(args.models, args.group)
     effort = None if args.reasoning_effort == "none" else args.reasoning_effort
     models = [(key, {**entry, "effort": effort}) for key, entry in models]
@@ -577,6 +631,8 @@ def main():
                   f"would run {len(questions) - len(done)}; output={result_path}")
         return
 
+    if not args.dry_run:
+        import openpyxl  # Fail before requests if Excel export dependencies are missing.
     if not args.score_only:
         if any(entry["backend"] == "openrouter" for _, entry in models) and not os.getenv("OPENROUTER_API_KEY"):
             sys.exit("OPENROUTER_API_KEY is not set; add it to .env before sending model requests")
@@ -584,9 +640,12 @@ def main():
             run_model(key, entry, questions, args)
 
     summaries = []
+    all_records = []
     for key, entry in models:
         result_path = RESULTS_ROOT / DATA_VARIANT / DATASET_SHA256[:12] / args.run_tag / args.condition / f"{key}.jsonl"
         records = rescore(load_records(result_path))
+        records = [r for r in records if r["id"] in {q["id"] for q in questions}]
+        all_records.extend(records)
         if records:
             summaries.append(summarize(key, records))
     if not summaries:
@@ -603,6 +662,8 @@ def main():
     out_path = RESULTS_ROOT / DATA_VARIANT / DATASET_SHA256[:12] / args.run_tag / args.condition / "summary.json"
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2, ensure_ascii=False)
+    from eval_reports import export_reports
+    export_reports(out_path.parent, all_records, len(questions))
     print_report(summaries, args.max_tokens, args.temperature, effort)
     print(f"\nSummary: {out_path}")
 
