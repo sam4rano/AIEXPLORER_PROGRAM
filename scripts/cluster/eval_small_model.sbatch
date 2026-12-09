@@ -1,0 +1,60 @@
+#!/bin/bash
+#SBATCH --job-name=yor-small-eval
+#SBATCH --partition=compute
+#SBATCH --gres=gpu:nvidia:1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=64G
+#SBATCH --time=12:00:00
+#SBATCH --output=logs/%x-%j.out
+
+set -euo pipefail
+cd "${SLURM_SUBMIT_DIR:?Submit from the repository root}"
+MODEL_ID=${1:-Qwen/Qwen3-4B}
+RUN_TAG=${2:?Usage: sbatch script MODEL_ID RUN_TAG [LIMIT_PER_LEVEL] [CONDITION ...]}
+LIMIT=${3:-1}
+if (( $# >= 3 )); then shift 3; else set --; fi
+CONDITIONS=("$@")
+if (( ${#CONDITIONS[@]} == 0 )); then CONDITIONS=(yo_base yo_cot yo_en_cot); fi
+case "$MODEL_ID" in
+  Qwen/Qwen3-4B|Qwen/Qwen3-8B) ;;
+  *) echo 'This launcher supports Qwen3-4B/8B; other architectures need their own parser/config.' >&2; exit 1 ;;
+esac
+[[ "$RUN_TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo 'Invalid run tag'; exit 1; }
+[[ "$LIMIT" =~ ^[0-9]+$ ]] || { echo 'Limit must be >=0'; exit 1; }
+for condition in "${CONDITIONS[@]}"; do
+  case "$condition" in yo_base|yo_cot|yo_en_cot|yo_backtranslated|en_base|en_cot) ;;
+    *) echo "Unknown condition: $condition"; exit 1;; esac
+done
+mkdir -p logs
+nvidia-smi
+# Reuse the pinned revision if the same run is resumed after an allocation ends.
+REV_FILE="logs/${RUN_TAG}-revision.txt"
+if [[ ! -s "$REV_FILE" ]]; then
+  .venv/bin/python -c 'import sys; from huggingface_hub import model_info; print(model_info(sys.argv[1]).sha)' "$MODEL_ID" > "$REV_FILE"
+fi
+MODEL_REV=$(cat "$REV_FILE")
+.venv/bin/python -m pip freeze > "logs/${RUN_TAG}-environment.txt"
+PORT=$(.venv/bin/python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+.venv/bin/vllm serve "$MODEL_ID" --revision "$MODEL_REV" \
+  --served-model-name "${MODEL_ID##*/}" --host 127.0.0.1 --port "$PORT" \
+  --dtype bfloat16 --max-model-len 16384 --gpu-memory-utilization 0.85 \
+  --reasoning-parser qwen3 > "logs/${RUN_TAG}-server-${SLURM_JOB_ID}.log" 2>&1 &
+SERVER_PID=$!
+trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+ready=0
+for ((attempt=0; attempt<180; attempt++)); do
+  kill -0 "$SERVER_PID" 2>/dev/null || { echo 'Model server exited; inspect server log'; exit 1; }
+  if curl -fsS "http://127.0.0.1:$PORT/v1/models" >/dev/null; then ready=1; break; fi
+  sleep 10
+done
+(( ready == 1 )) || { echo 'Model startup timed out'; exit 1; }
+LIMIT_ARGS=()
+if (( LIMIT > 0 )); then LIMIT_ARGS=(--limit "$LIMIT"); fi
+for condition in "${CONDITIONS[@]}"; do
+  .venv/bin/python scripts/13_evaluate_zeroshot.py \
+    --model "local:${MODEL_ID##*/}" --local-base-url "http://127.0.0.1:$PORT/v1" \
+    --local-artifact "$MODEL_ID@$MODEL_REV BF16" --local-thinking on \
+    --condition "$condition" --run-tag "$RUN_TAG" \
+    --temperature 0.1 --max-tokens 4096 --concurrency 4 --sleep 0 \
+    "${LIMIT_ARGS[@]}"
+done

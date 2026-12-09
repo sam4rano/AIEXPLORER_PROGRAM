@@ -29,3 +29,6 @@ translated/deepmath_work/
 # Generated fine-tuning splits, checkpoints, and model adapters
 finetuning/tiny_aya_l2_thinker/data/
 finetuning/tiny_aya_l2_thinker/runs/
+
+# Cluster logs
+logs/
