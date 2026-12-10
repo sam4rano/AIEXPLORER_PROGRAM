@@ -84,7 +84,8 @@ source .venv/bin/activate
 python scripts/13_evaluate_zeroshot.py \
   --model local:qwen3-4b-local --condition yo_cot --limit 1 \
   --local-artifact "Qwen/Qwen3-4B@$MODEL_REV BF16" --local-thinking on \
-  --max-tokens 5000 --temperature 0.1 --concurrency 2 --sleep 0 \
+  --max-tokens 5000 --thinking-token-budget 3000 \
+  --temperature 0.1 --concurrency 2 --sleep 0 \
   --run-tag local-qwen3-4b-bf16-thinking-smoke
 ```
 
@@ -100,7 +101,8 @@ set -o pipefail
 python scripts/13_evaluate_zeroshot.py \
   --model local:qwen3-4b-local --condition yo_cot \
   --local-artifact "Qwen/Qwen3-4B@$MODEL_REV BF16" --local-thinking on \
-  --max-tokens 5000 --temperature 0.1 --concurrency 4 --sleep 0 \
+  --max-tokens 5000 --thinking-token-budget 3000 \
+  --temperature 0.1 --concurrency 4 --sleep 0 \
   --run-tag local-qwen3-4b-bf16-thinking-500 \
   2>&1 | tee logs/local-qwen3-4b-yo-cot.log
 ```
@@ -138,7 +140,9 @@ https://docs.vllm.ai/en/stable/cli/serve/
 ## Recommended small-local / large-OpenRouter workflow
 
 Use `scripts/cluster/eval_small_model.sbatch` to start a Qwen3-4B or Qwen3-8B
-server and evaluate it in the same GPU allocation. These are explicit small
+server and evaluate it in the same GPU allocation. This launcher is specific
+to Qwen3; the evaluator and smoke checker below work with any registered model
+or OpenAI-compatible local server. These are explicit small
 baseline additions; the eight previously selected models are mostly larger
 than 8B total parameters. Keep those larger models on OpenRouter as planned.
 Active MoE parameter counts are not model storage sizes.
@@ -150,10 +154,20 @@ source .venv/bin/activate
 python -m pip install -r scripts/cluster/requirements-eval.txt
 mkdir -p logs
 tmux new -s yor-eval
-# Four questions per condition, three conditions; default is thinking enabled.
+# Four questions per condition, three conditions; 3,000-token reasoning cap.
 sbatch scripts/cluster/eval_small_model.sbatch Qwen/Qwen3-4B qwen3-4b-local-smoke 1
 squeue -u "$USER"
 ```
+
+For a separate diagnostic run with Qwen3 thinking disabled, use a fresh tag and
+set both controls together:
+
+```bash
+THINKING_MODE=off THINKING_TOKEN_BUDGET=0 sbatch scripts/cluster/eval_small_model.sbatch \
+  Qwen/Qwen3-4B qwen3-4b-local-no-think-smoke 1
+```
+
+Treat thinking-on and thinking-off as separate model settings in every report.
 
 The third argument is questions per difficulty; **0 means all 500**, while 1
 means four questions total per condition. Defaults are yo_base, yo_cot and
@@ -173,17 +187,32 @@ jobs survive SSH disconnection without tmux; tmux is useful for monitoring.
 Re-submit identical arguments to resume a run after its allocation ends.
 The launcher pins the checkpoint revision, saves the serving environment,
 uses BF16, enables thinking and separates parsed reasoning from final text.
-The 5,000 output-token budget covers generated reasoning plus the final answer;
-it can still truncate hard problems. Count length finishes and missing answers.
+The 5,000 output-token budget covers generated reasoning plus the final answer.
+For local Qwen3, the launcher caps reasoning at 3,000 tokens so it can continue
+to the answer within the same completion. For OpenRouter, pass
+`--reasoning-token-budget 3000`; the evaluator checks live model metadata and
+uses the advertised direct or effort-mapped control. Models without advertised
+reasoning controls receive no separate reasoning cap. This does not guarantee correctness. Count
+length finishes and missing boxes; the smoke job runs a technical gate that
+requires complete, paired, boxed, untruncated, error-free outputs. That gate
+does not grade answer quality. Review Yorùbá language compliance and math
+validity before starting a full run. vLLM documents the per-request control as
+[`thinking_token_budget`](https://docs.vllm.ai/en/stable/features/reasoning_outputs/#thinking-budget-control).
 
 For larger models, run the existing OpenRouter backend from `.venv`:
 
 ```bash
 python scripts/13_evaluate_zeroshot.py \
-  --model ministral-3-14b-reasoning --condition yo_base \
-  --max-tokens 5000 --temperature 0.1 --concurrency 4 \
-  --run-tag larger-openrouter-5k
+  --model ministral-3-14b-reasoning --variant both --condition yo_base --limit 1 \
+  --max-tokens 5000 --reasoning-token-budget 3000 \
+  --temperature 0.1 --concurrency 4 --run-tag larger-openrouter-5k-smoke
+python scripts/cluster/check_eval_smoke.py larger-openrouter-5k-smoke 1 \
+  --max-tokens 5000 yo_base
 ```
+
+The shared smoke checker reads any model's JSONL outputs. It verifies coverage,
+paired IDs and labels, boxed answers, truncation and request errors; it does not
+score language compliance or mathematical reasoning.
 
 Set OPENROUTER_API_KEY in the project's ignored .env file. No key is needed for
 local runs. `--reasoning-effort none` sends no explicit reasoning-effort control

@@ -67,23 +67,35 @@ def export_reports(folder, records, expected):
         per_level = []
         for level in LEVELS:
             subset = [r for r in rows if r['split'] == level]
-            acc = 100 * sum(bool(r.get('correct')) and not r.get('error') for r in subset) / len(subset) if subset else None
+            valid = [r for r in subset if not r.get('error')]
+            scored = [r for r in valid if r.get('extracted') is not None]
+            correct = sum(bool(r.get('correct')) for r in valid)
+            acc = 100 * correct / len(valid) if valid else None
             per_level.append(acc)
-            levels.append(dict(base, level=level, attempted=len(subset), accuracy_pct=acc))
+            levels.append(dict(base, level=level, attempted=len(subset), valid_responses=len(valid),
+                scored_answers=len(scored), api_errors=len(subset)-len(valid), accuracy_pct=acc,
+                accuracy_scored_pct=100*sum(bool(r.get('correct')) for r in scored)/len(scored) if scored else None,
+                answer_coverage_pct=100*len(scored)/len(valid) if valid else None))
+        valid = [r for r in rows if not r.get('error')]
+        scored = [r for r in valid if r.get('extracted') is not None]
         summary.append(dict(base, expected=expected, attempted=len(rows),
             missing=max(0, expected-len(rows)), errors=sum(bool(r.get('error')) for r in rows),
             no_box=sum(not r.get('error') and r.get('extracted') is None for r in rows),
             truncated=sum(r.get('finish_reason') == 'length' for r in rows),
-            accuracy_pct=100*sum(bool(r.get('correct')) and not r.get('error') for r in rows)/len(rows),
+            valid_responses=len(valid), scored_answers=len(scored),
+            answer_coverage_pct=100*len(scored)/len(valid) if valid else None,
+            accuracy_scored_pct=100*sum(bool(r.get('correct')) for r in scored)/len(scored) if scored else None,
+            accuracy_pct=100*sum(bool(r.get('correct')) for r in valid)/len(valid) if valid else None,
             dw_accuracy_pct=sum(w*a for w,a in zip(WEIGHTS,per_level))/15 if all(a is not None for a in per_level) else None,
             latency_total_s=sum(r.get('latency_s',0) for r in rows),
             completion_tokens=sum((r.get('usage') or {}).get('completion_tokens',0) or 0 for r in rows)))
     records = sorted(records, key=lambda r:(r['model_key'],r['split'],r['id']))
     columns = list(dict.fromkeys(k for r in records for k in r))
-    notes = [dict(note='Accuracy denominators include attempted requests with errors. Missing questions reported separately; partial runs are not full-benchmark scores.'),
+    notes = [dict(note='Attempted requests, API errors, valid responses and scored answers are reported separately. Missing questions are reported separately; partial runs are not full-benchmark scores.'),
+             dict(note='accuracy_pct excludes API errors but counts valid responses without a boxed answer as incorrect. accuracy_scored_pct uses only responses with an extracted boxed answer; answer_coverage_pct reports the share with a boxed answer.'),
              dict(note='Latency total sums request durations and is not concurrent wall-clock runtime.'),
              dict(note='Excel cells over 32,767 characters are clipped. CSV and raw JSONL retain full text. Formula-like text is escaped for spreadsheet safety.'),
-             dict(note='Exact-match scoring follows the evaluator; mathematical equivalence and reasoning quality are not independently graded.')]
+             dict(note='Exact-match scoring follows the evaluator; mathematical equivalence, requested-language compliance and reasoning quality are not independently graded.')]
     workbook(folder, [('Summary',summary,list(summary[0]) if summary else ['model']),
                        ('By_level',levels,list(levels[0]) if levels else ['level']),
                        ('Predictions',records,columns),('Notes',notes,['note'])])

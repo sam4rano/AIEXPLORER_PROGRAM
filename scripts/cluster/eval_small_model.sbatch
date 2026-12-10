@@ -12,6 +12,8 @@ cd "${SLURM_SUBMIT_DIR:?Submit from the repository root}"
 MODEL_ID=${1:-Qwen/Qwen3-4B}
 RUN_TAG=${2:?Usage: sbatch script MODEL_ID RUN_TAG [LIMIT_PER_LEVEL] [CONDITION ...]}
 LIMIT=${3:-1}
+THINKING_MODE=${THINKING_MODE:-on}
+THINKING_TOKEN_BUDGET=${THINKING_TOKEN_BUDGET:-3000}
 if (( $# >= 3 )); then shift 3; else set --; fi
 CONDITIONS=("$@")
 if (( ${#CONDITIONS[@]} == 0 )); then CONDITIONS=(yo_base yo_cot yo_en_cot); fi
@@ -21,6 +23,9 @@ case "$MODEL_ID" in
 esac
 [[ "$RUN_TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo 'Invalid run tag'; exit 1; }
 [[ "$LIMIT" =~ ^[0-9]+$ ]] || { echo 'Limit must be >=0'; exit 1; }
+(( LIMIT == 0 || LIMIT <= 125 )) || { echo 'Limit per difficulty must be 0 or at most 125'; exit 1; }
+case "$THINKING_MODE" in on|off|default) ;; *) echo 'THINKING_MODE must be on, off, or default'; exit 1;; esac
+[[ "$THINKING_TOKEN_BUDGET" =~ ^[0-9]+$ ]] || { echo 'THINKING_TOKEN_BUDGET must be >=0'; exit 1; }
 for condition in "${CONDITIONS[@]}"; do
   case "$condition" in yo_base|yo_cot|yo_en_cot|yo_backtranslated|en_base|en_cot) ;;
     *) echo "Unknown condition: $condition"; exit 1;; esac
@@ -53,8 +58,13 @@ if (( LIMIT > 0 )); then LIMIT_ARGS=(--limit "$LIMIT"); fi
 for condition in "${CONDITIONS[@]}"; do
   .venv/bin/python scripts/13_evaluate_zeroshot.py \
     --model "local:${MODEL_ID##*/}" --local-base-url "http://127.0.0.1:$PORT/v1" \
-    --local-artifact "$MODEL_ID@$MODEL_REV BF16" --local-thinking on \
+    --local-artifact "$MODEL_ID@$MODEL_REV BF16" --local-thinking "$THINKING_MODE" \
     --variant both --condition "$condition" --run-tag "$RUN_TAG" \
-    --temperature 0.1 --max-tokens 5000 --concurrency 4 --sleep 0 \
+    --temperature 0.1 --max-tokens 5000 --thinking-token-budget "$THINKING_TOKEN_BUDGET" \
+    --concurrency 4 --sleep 0 \
     "${LIMIT_ARGS[@]}"
 done
+if (( LIMIT > 0 )); then
+  .venv/bin/python scripts/cluster/check_eval_smoke.py \
+    "$RUN_TAG" "$LIMIT" --max-tokens 5000 "${CONDITIONS[@]}"
+fi

@@ -27,6 +27,7 @@ import re
 import sys
 import subprocess
 import time
+from urllib.request import Request, urlopen
 from datetime import datetime
 from pathlib import Path
 
@@ -72,7 +73,7 @@ BACKENDS = {"openrouter", "local"}
 
 CONDITIONS = ("yo_base", "yo_cot", "yo_en_cot", "yo_backtranslated", "en_base", "en_cot")
 DATA_VARIANT = "yor_num_words_v1"
-PROMPT_VERSION = "yor-polymath-prompts-v1"
+PROMPT_VERSION = "yor-polymath-prompts-v2"
 DATASET_SHA256 = hashlib.sha256(DATASET_PATH.read_bytes()).hexdigest() if DATASET_PATH.exists() else "missing"
 
 
@@ -127,8 +128,8 @@ def load_questions(condition: str, limit: int | None = None) -> list[dict]:
 def build_prompt(q: dict, condition: str) -> str:
     instructions = {
         "yo_base": YOR_CLOSING,
-        "yo_cot": "Jọ̀wọ́ ṣàlàyé àwọn ìgbésẹ̀ ojútùú rẹ ní Yorùbá, kí o sì fi ìdáhùn ìkẹyìn sínú $\\boxed{}$.",
-        "yo_en_cot": "Solve the problem step by step in English. Put the final answer in $\\boxed{}$.",
+        "yo_cot": "Lo Yorùbá fún gbogbo àlàyé (àwọn àmì ìṣirò lè dúró bí wọ́n ṣe rí). Ṣàlàyé ní ìgbésẹ̀ kúkúrú mẹ́ta tàbí díẹ̀; má ṣe tún ìbéèrè sọ. Fi ìdáhùn ìkẹyìn sínú $\\boxed{}$.",
+        "yo_en_cot": "Use English for all explanation. Give at most three concise steps; do not restate the question. Put the final answer in $\\boxed{}$.",
         "yo_backtranslated": EN_CLOSING,
         "en_base": EN_CLOSING,
         "en_cot": "Solve the problem step by step in English. Put the final answer in $\\boxed{}$.",
@@ -223,11 +224,16 @@ def call_hf(spec: str, prompt: str, effort: str | None, max_tokens: int,
 
 def call_openai_compatible(spec: str, prompt: str, effort: str | None,
                            api_key: str, base_url: str | None, effort_key: str,
-                           max_tokens: int, temperature: float) -> dict:
+                           max_tokens: int, temperature: float,
+                           reasoning_token_budget: int | None = None) -> dict:
     from openai import OpenAI
     client = OpenAI(api_key=api_key, base_url=base_url, timeout=180)
     kwargs = {"model": spec, "messages": [{"role": "user", "content": prompt}]}
-    if effort:
+    if reasoning_token_budget is not None and effort:
+        raise ValueError("Set either --reasoning-token-budget or --reasoning-effort, not both")
+    if reasoning_token_budget is not None and effort_key == "reasoning":
+        kwargs["extra_body"] = {"reasoning": {"max_tokens": reasoning_token_budget}}
+    elif effort:
         kwargs["extra_body"] = {effort_key: {"effort": effort} if effort_key == "reasoning" else effort}
     try:
         resp = client.chat.completions.create(
@@ -288,6 +294,8 @@ def call_model(entry: dict, prompt: str, max_tokens: int, temperature: float) ->
         extra = {}
         if entry.get("thinking") != "default":
             extra["chat_template_kwargs"] = {"enable_thinking": entry["thinking"] == "on"}
+        if entry.get("thinking_token_budget") is not None:
+            extra["thinking_token_budget"] = entry["thinking_token_budget"]
         kwargs = {"reasoning_effort": effort} if effort else {}
         resp = client.chat.completions.create(
             model=spec, messages=[{"role": "user", "content": prompt}],
@@ -303,7 +311,7 @@ def call_model(entry: dict, prompt: str, max_tokens: int, temperature: float) ->
         return call_openai_compatible(spec, prompt, effort,
                                       os.getenv("OPENROUTER_API_KEY", ""),
                                       "https://openrouter.ai/api/v1", "reasoning", max_tokens,
-                                      temperature)
+                                      temperature, entry.get("reasoning_token_budget"))
     if backend == "openai":
         return call_openai_compatible(spec, prompt, effort,
                                       os.getenv("OPENAI_API_KEY", ""), None, "reasoning_effort",
@@ -358,6 +366,41 @@ def resolve_models(specs: list[str], group: str) -> list[tuple[str, dict]]:
     return resolved
 
 
+def configure_openrouter_reasoning(models: list[tuple[str, dict]], budget: int) -> list[tuple[str, dict]]:
+    """Use OpenRouter's model metadata before sending an optional reasoning cap."""
+    if budget <= 0 or not any(entry["backend"] == "openrouter" for _, entry in models):
+        return models
+    request = Request("https://openrouter.ai/api/v1/models")
+    api_key = os.getenv("OPENROUTER_API_KEY")
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
+    try:
+        with urlopen(request, timeout=30) as response:
+            catalog = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:
+        raise SystemExit(f"Could not read OpenRouter model capabilities for reasoning budget: {exc}")
+    catalog_by_id = {item.get("id"): item for item in catalog.get("data", []) if item.get("id")}
+    configured = []
+    for key, entry in models:
+        current = dict(entry)
+        if current["backend"] == "openrouter":
+            info = catalog_by_id.get(current["model"])
+            if info is None:
+                raise SystemExit(f"OpenRouter did not return capability metadata for {current['model']}")
+            reasoning = info.get("reasoning")
+            if reasoning:
+                current["reasoning_token_budget"] = budget
+                current["reasoning_budget_mode"] = (
+                    "direct" if reasoning.get("supports_max_tokens") else "effort_mapped"
+                )
+            else:
+                current["reasoning_budget_mode"] = "not_advertised"
+                print(f"Warning: {current['model']} advertises no OpenRouter reasoning controls; "
+                      "no reasoning-token budget will be sent.", flush=True)
+        configured.append((key, current))
+    return configured
+
+
 def load_done(path: Path) -> set[str]:
     done = set()
     if not path.exists():
@@ -379,6 +422,9 @@ def load_done(path: Path) -> set[str]:
 def run_one(key: str, entry: dict, q: dict, args) -> dict:
     prompt = build_prompt(q, args.condition)
     language = "english" if args.condition in {"yo_backtranslated", "en_base", "en_cot"} else "yoruba"
+    requested_response_language = {
+        "yo_cot": "yoruba", "yo_en_cot": "english", "en_cot": "english",
+    }.get(args.condition)
     t0 = time.time()
     try:
         out = with_retries(lambda: call_model(entry, prompt, args.max_tokens, args.temperature),
@@ -386,11 +432,14 @@ def run_one(key: str, entry: dict, q: dict, args) -> dict:
         extracted = extract_boxed(out["content"])
         return {
             "id": q["id"], "split": q["split"], "language": language,
+            "requested_response_language": requested_response_language,
             "model_key": key, "backend": entry["backend"], "model": entry["model"],
             "served_model": out.get("served_model", entry["model"]),
             "provider": out.get("provider"),
             "local_artifact": entry.get("artifact"), "thinking_mode": entry.get("thinking"),
-                "prompt_version": PROMPT_VERSION,
+            "thinking_token_budget": entry.get("thinking_token_budget"),
+            "reasoning_token_budget": entry.get("reasoning_token_budget"),
+            "reasoning_budget_mode": entry.get("reasoning_budget_mode"),
             "condition": args.condition, "prompt_version": PROMPT_VERSION,
             "temperature": args.temperature, "reasoning_effort": entry.get("effort"),
             "data_variant": DATA_VARIANT,
@@ -406,8 +455,12 @@ def run_one(key: str, entry: dict, q: dict, args) -> dict:
     except Exception as e:
         return {
             "id": q["id"], "split": q["split"], "language": language,
+            "requested_response_language": requested_response_language,
             "model_key": key, "backend": entry["backend"], "model": entry["model"],
             "max_tokens": args.max_tokens,
+            "thinking_token_budget": entry.get("thinking_token_budget"),
+            "reasoning_token_budget": entry.get("reasoning_token_budget"),
+            "reasoning_budget_mode": entry.get("reasoning_budget_mode"),
             "condition": args.condition, "prompt_version": PROMPT_VERSION,
             "temperature": args.temperature, "reasoning_effort": entry.get("effort"),
             "data_variant": DATA_VARIANT,
@@ -443,6 +496,9 @@ def run_model(key: str, entry: dict, questions: list[dict], args) -> Path:
         for previous in load_records(path):
             if any(previous.get(field) != value for field, value in {
                 "local_artifact": entry.get("artifact"), "thinking_mode": entry.get("thinking"),
+                "thinking_token_budget": entry.get("thinking_token_budget"),
+                "reasoning_token_budget": entry.get("reasoning_token_budget"),
+                "reasoning_budget_mode": entry.get("reasoning_budget_mode"),
                 "prompt_version": PROMPT_VERSION,
                 "max_tokens": args.max_tokens, "temperature": args.temperature,
                 "reasoning_effort": entry.get("effort"),
@@ -513,18 +569,31 @@ def rescore(records: list[dict]) -> list[dict]:
 
 def summarize(key: str, records: list[dict]) -> dict:
     stats = {"model_key": key, "n": len(records), "errors": 0, "no_boxed": 0,
-             "truncated": 0, "per_level": {}, "overall_acc": None, "dw_acc": None}
+             "valid_responses": 0, "scored_answers": 0, "truncated": 0,
+             "answer_coverage_pct": None, "accuracy_scored_pct": None,
+             "per_level": {}, "overall_acc": None, "dw_acc": None}
     for split in SPLITS:
         rows = [r for r in records if r["split"] == split]
-        n_ok = sum(1 for r in rows if r.get("correct"))
-        stats["per_level"][split] = {"n": len(rows), "correct": n_ok,
-                                     "acc": round(100 * n_ok / len(rows), 1) if rows else None}
+        valid = [r for r in rows if not r.get("error")]
+        scored = [r for r in valid if r.get("extracted") is not None]
+        n_ok = sum(1 for r in valid if r.get("correct"))
+        level_correct = sum(1 for r in scored if r.get("correct"))
+        stats["per_level"][split] = {
+            "n": len(rows), "errors": len(rows) - len(valid), "valid_responses": len(valid),
+            "scored_answers": len(scored), "correct": n_ok,
+            "acc": round(100 * n_ok / len(valid), 1) if valid else None,
+            "accuracy_scored_pct": round(100 * level_correct / len(scored), 1) if scored else None,
+            "answer_coverage_pct": round(100 * len(scored) / len(valid), 1) if valid else None,
+        }
     stats["errors"] = sum(1 for r in records if r.get("error"))
     stats["no_boxed"] = sum(1 for r in records if not r.get("error") and r.get("extracted") is None)
+    stats["valid_responses"] = stats["n"] - stats["errors"]
+    stats["scored_answers"] = sum(1 for r in records if not r.get("error") and r.get("extracted") is not None)
     stats["truncated"] = sum(1 for r in records if r.get("finish_reason") == "length")
-    if stats["n"]:
-        scored = [r for r in records if not r.get("error")]
-        stats["overall_acc"] = round(100 * sum(1 for r in scored if r.get("correct")) / len(records), 1)
+    stats["answer_coverage_pct"] = round(100 * stats["scored_answers"] / stats["valid_responses"], 1) if stats["valid_responses"] else None
+    stats["accuracy_scored_pct"] = round(100 * sum(1 for r in records if not r.get("error") and r.get("extracted") is not None and r.get("correct")) / stats["scored_answers"], 1) if stats["scored_answers"] else None
+    if stats["valid_responses"]:
+        stats["overall_acc"] = round(100 * sum(1 for r in records if not r.get("error") and r.get("correct")) / stats["valid_responses"], 1)
         dw = 0.0
         for split in SPLITS:
             pl = stats["per_level"][split]
@@ -534,11 +603,12 @@ def summarize(key: str, records: list[dict]) -> dict:
 
 
 def print_report(summaries: list[dict], max_tokens: int, temperature: float,
-                 reasoning_effort: str | None):
+                 reasoning_effort: str | None, thinking_token_budget: int | None):
     print(f"\n{'=' * 92}")
     print("YORÙBÁ POLYMATH ZERO-SHOT REPORT")
     print(f"temperature={temperature}  max_completion_tokens={max_tokens}  "
-          f"reasoning_effort={reasoning_effort or 'provider-default'}")
+          f"reasoning_effort={reasoning_effort or 'provider-default'}  "
+          f"thinking_token_budget={thinking_token_budget if thinking_token_budget is not None else 'none'}")
     print(f"{'=' * 92}")
     header = f"{'model':22s} {'low':>6s} {'medium':>7s} {'high':>6s} {'top':>6s} {'DW-ACC':>7s} {'n':>5s} {'err':>4s} {'no-box':>7s}"
     print(header)
@@ -560,6 +630,10 @@ def main():
     ap.add_argument("--local-base-url", default="http://127.0.0.1:8000/v1")
     ap.add_argument("--local-artifact", help="Exact checkpoint revision and precision/quantization for local runs")
     ap.add_argument("--local-thinking", choices=("default", "on", "off"), default="default")
+    ap.add_argument("--thinking-token-budget", type=int, default=0,
+                    help="Per-request reasoning budget for a local vLLM model that supports it; default is disabled")
+    ap.add_argument("--reasoning-token-budget", type=int, default=0,
+                    help="Optional OpenRouter reasoning cap; checked against live model capabilities")
     ap.add_argument("--condition", required=True, choices=CONDITIONS,
                     help="Prompt/data condition; outputs are isolated by condition and dataset hash")
     ap.add_argument("--run-tag", default="main",
@@ -589,8 +663,12 @@ def main():
             (TRANSLATED_DIR / "yor_all_new.csv").read_bytes()).hexdigest()
     if args.limit is not None and args.limit <= 0:
         ap.error("--limit must be positive; omit it for all 500 questions")
-    if args.max_tokens <= 0 or args.concurrency <= 0 or args.sleep < 0:
-        ap.error("Token cap/concurrency must be positive and sleep nonnegative")
+    if (args.max_tokens <= 0 or args.concurrency <= 0 or args.sleep < 0
+            or args.thinking_token_budget < 0 or args.reasoning_token_budget < 0):
+        ap.error("Token caps/concurrency must be positive, reasoning budgets nonnegative and sleep nonnegative")
+    if ((args.thinking_token_budget and args.thinking_token_budget >= args.max_tokens)
+            or (args.reasoning_token_budget and args.reasoning_token_budget >= args.max_tokens)):
+        ap.error("A reasoning-token budget must be smaller than --max-tokens to leave room for the final answer")
     if args.variant == "both":
         # Validate both sources before spending on either variant.
         load_questions(args.condition, limit=args.limit)
@@ -608,15 +686,23 @@ def main():
             export_paired(RESULTS_ROOT, args.run_tag, args.condition)
         return
     models = resolve_models(args.models, args.group)
+    has_openrouter = any(entry["backend"] == "openrouter" for _, entry in models)
+    if args.reasoning_token_budget > 0 and not has_openrouter:
+        ap.error("--reasoning-token-budget applies to OpenRouter models; use --thinking-token-budget for supported local vLLM models")
+    if args.reasoning_token_budget > 0 and args.reasoning_effort != "none" and has_openrouter:
+        ap.error("Use either --reasoning-token-budget or --reasoning-effort for OpenRouter, not both")
     effort = None if args.reasoning_effort == "none" else args.reasoning_effort
     models = [(key, {**entry, "effort": effort}) for key, entry in models]
+    models = configure_openrouter_reasoning(models, args.reasoning_token_budget)
     if any(entry["backend"] == "local" for _, entry in models):
         if not args.local_artifact:
             ap.error("Local runs require --local-artifact with checkpoint revision and precision")
         if args.run_tag == "main":
             ap.error("Use a distinct --run-tag for local model/precision/thinking settings")
         models = [(key, {**entry, "base_url": args.local_base_url,
-                          "artifact": args.local_artifact, "thinking": args.local_thinking})
+                          "artifact": args.local_artifact, "thinking": args.local_thinking,
+                          "thinking_token_budget": (args.thinking_token_budget
+                              if args.thinking_token_budget > 0 and args.local_thinking != "off" else None)})
                   for key, entry in models]
     questions = load_questions(args.condition, limit=args.limit)
     print(f"Loaded {len(questions)} questions ({len(set(q['id'] for q in questions))} unique), "
@@ -651,10 +737,17 @@ def main():
     if not summaries:
         sys.exit("No results found. Run without --score-only first.")
 
+    effective_thinking_budget = next((entry.get("thinking_token_budget") for _, entry in models
+                                      if entry["backend"] == "local"), None)
+    reasoning_budgets = {key: {"tokens": entry.get("reasoning_token_budget"),
+                               "mode": entry.get("reasoning_budget_mode")}
+                         for key, entry in models if entry["backend"] == "openrouter"}
     results = {"meta": {"temperature": args.temperature, "max_completion_tokens": args.max_tokens,
                         "reasoning_effort": effort,
                         "condition": args.condition, "run_tag": args.run_tag,
                         "prompt_version": PROMPT_VERSION,
+                        "thinking_token_budget": effective_thinking_budget,
+                        "reasoning_token_budgets": reasoning_budgets,
                         "data_variant": DATA_VARIANT,
                         "dataset_sha256": DATASET_SHA256,
                         "generated": datetime.now().isoformat()},
@@ -664,7 +757,7 @@ def main():
         json.dump(results, f, indent=2, ensure_ascii=False)
     from eval_reports import export_reports
     export_reports(out_path.parent, all_records, len(questions))
-    print_report(summaries, args.max_tokens, args.temperature, effort)
+    print_report(summaries, args.max_tokens, args.temperature, effort, effective_thinking_budget)
     print(f"\nSummary: {out_path}")
 
 
