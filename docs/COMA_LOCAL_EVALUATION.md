@@ -7,6 +7,41 @@ separate backend-prefixed filenames. No OpenRouter key is needed for local-only 
 The runtime must support the exact checkpoint architecture, tokenizer and
 reasoning parser. Do not substitute a different instruction/reasoning variant.
 
+## Preflight the 20-model roster before wiring new checkpoints
+
+The active checkpoint list is in `scripts/cluster/model_roster.json`. Run the
+preflight inside the COMA GPU allocation after installing the evaluation
+environment. It inspects GPU memory, installed vLLM/llama.cpp runtimes, model
+architecture registrations, Hugging Face access and checkpoint file sizes. It
+does not download weights or start model servers.
+
+```bash
+cd ~/AIEXPLORER_PROGRAM
+source .venv/bin/activate
+mkdir -p logs
+set -o pipefail
+python scripts/cluster/preflight_local_models.py --include-cloud 2>&1 | tee logs/local-model-preflight.log
+```
+
+The machine-readable report is saved to `logs/local-model-preflight.json`; the
+console log is `logs/local-model-preflight.log`. A
+`ready_for_pinned_server_smoke` result only means the metadata, runtime and
+rough weight budget look suitable. It is not proof that the server starts or
+that the model answers well. Run one pinned one-question smoke for that model;
+only after its technical gate passes should it receive a model-specific
+launcher profile. The hardware estimate reserves 30% of VRAM for runtime and
+KV cache and also accounts for currently free VRAM; borderline candidates
+remain marked for manual review. Exit code 0 means the report was completed
+with GPU and repository metadata available; exit code 1 means a report was
+written but GPU or repository checks need attention; exit code 2 means the
+preflight could not initialize or save its report.
+
+The launcher `scripts/cluster/eval_small_model.sbatch` still serves Qwen3-4B
+and Qwen3-8B only. Other vLLM architectures and the MiniCPM GGUF checkpoint
+are not wired into it yet. MiniCPM requires a separate `llama.cpp` OpenAI-
+compatible server profile. Do not change the model alias to another backend
+or silently swap checkpoint precision within an existing run tag.
+
 ## Environment
 
 Run on COMA, from the cloned project. Use Python 3.11 or 3.12, if available;
@@ -142,10 +177,10 @@ https://docs.vllm.ai/en/stable/cli/serve/
 Use `scripts/cluster/eval_small_model.sbatch` to start a Qwen3-4B or Qwen3-8B
 server and evaluate it in the same GPU allocation. This launcher is specific
 to Qwen3; the evaluator and smoke checker below work with any registered model
-or OpenAI-compatible local server. These are explicit small
-baseline additions; the eight previously selected models are mostly larger
-than 8B total parameters. Keep those larger models on OpenRouter as planned.
-Active MoE parameter counts are not model storage sizes.
+or OpenAI-compatible local server. The active 20-model roster separates local
+candidates from OpenRouter models; a larger checkpoint is not automatically
+an API-only model if it passes the local preflight and server smoke. Active MoE
+parameter counts are not model storage sizes.
 
 From the cloned repository on COMA, after installing the environment above:
 

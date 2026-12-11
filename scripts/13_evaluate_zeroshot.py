@@ -46,15 +46,30 @@ SPLITS = ["low", "medium", "high", "top"]
 SPLIT_WEIGHTS = {"low": 1, "medium": 2, "high": 4, "top": 8}
 
 DEFAULT_TEMPERATURE = 0.1
-MAX_TOKENS = 8192  # shared cap; LFM2.5-24B-A2B currently supports at most 8192
+MAX_TOKENS = 8192  # fixed shared completion cap for comparable evaluation runs
 REASONING_EFFORTS = ("none", "low", "medium", "high", "xhigh")
 
 YOR_CLOSING = "Ṣe akiyesi: Jọwọ fi idahun ikẹhin sinu $\\boxed{}$"
 EN_CLOSING = "Note: Please put the final answer in $\\boxed{}$"
 
-# One OpenRouter backend keeps model routing and request handling consistent.
-# The backend/provider returned for each request is retained in result metadata.
+# Active OpenRouter roster (the 20-checkpoint roster is in
+# scripts/cluster/model_roster.json). Local checkpoints use local:<served-name>.
+# Keep the provider returned for each request in result metadata.
 MODELS = {
+    "gpt-oss-120b": {"backend": "openrouter", "model": "openai/gpt-oss-120b"},
+    "gemini-3.8-flash": {"backend": "openrouter", "model": "google/gemini-3.8-flash"},
+    "gemini-4-hydrogen": {"backend": "openrouter", "model": "google/gemini-4-hydrogen"},
+    "gpt-5.6-luna": {"backend": "openrouter", "model": "openai/gpt-5.6-luna"},
+    "gpt-5.5": {"backend": "openrouter", "model": "openai/gpt-5.5"},
+    "claude-haiku-5.5": {"backend": "openrouter", "model": "anthropic/claude-haiku-5.5"},
+    "claude-sonnet-5.5": {"backend": "openrouter", "model": "anthropic/claude-sonnet-5.5"},
+}
+GROUPS = {"openrouter": MODELS, "all": MODELS}
+BACKENDS = {"openrouter", "local"}
+
+# Older run tags and bookmarks may still use the former aliases. These remain
+# addressable explicitly but are excluded from the active default roster.
+LEGACY_MODELS = {
     "qwen3-4b": {"backend": "openrouter", "model": "qwen/qwen3-4b"},
     "lfm2.5-24b-a2b": {"backend": "openrouter", "model": "liquid/lfm-2.5-24b-a2b"},
     "ministral-3-14b-reasoning": {"backend": "openrouter", "model": "mistralai/ministral-14b-2512"},
@@ -63,13 +78,10 @@ MODELS = {
     "gemma-4-31b": {"backend": "openrouter", "model": "google/gemma-4-31b-it"},
     "qwen3.5-35b-a3b": {"backend": "openrouter", "model": "qwen/qwen3.5-35b-a3b"},
     "deepseek-r1-distill-qwen-32b": {"backend": "openrouter", "model": "deepseek/deepseek-r1-distill-qwen-32b"},
-    "gpt-oss-120b": {"backend": "openrouter", "model": "openai/gpt-oss-120b"},
     "qwen3-235b-thinking": {"backend": "openrouter", "model": "qwen/qwen3-235b-a22b-thinking-2507"},
     "gemini-3.6-flash": {"backend": "openrouter", "model": "google/gemini-3.6-flash"},
     "claude-haiku-4-5": {"backend": "openrouter", "model": "anthropic/claude-haiku-4.5"},
 }
-GROUPS = {"openrouter": MODELS, "all": MODELS}
-BACKENDS = {"openrouter", "local"}
 
 CONDITIONS = ("yo_base", "yo_cot", "yo_en_cot", "yo_backtranslated", "en_base", "en_cot")
 DATA_VARIANT = "yor_num_words_v1"
@@ -353,8 +365,8 @@ def resolve_models(specs: list[str], group: str) -> list[tuple[str, dict]]:
         return list(GROUPS[group].items())
     resolved = []
     for spec in specs:
-        if spec in MODELS:
-            resolved.append((spec, MODELS[spec]))
+        if spec in MODELS or spec in LEGACY_MODELS:
+            resolved.append((spec, MODELS.get(spec, LEGACY_MODELS.get(spec))))
             continue
         backend, _, model = spec.partition(":")
         if backend in BACKENDS and model:

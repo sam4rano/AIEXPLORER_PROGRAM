@@ -1,0 +1,33 @@
+{
+  "roster_version": "coma-yoruba-20-v1",
+  "roster_size": 20,
+  "local_preflight": "pending_on_COMA",
+  "models": [
+    {"key":"qwen3-4b","name":"Qwen3 4B","backend":"local","repo_id":"Qwen/Qwen3-4B","runtime":"vllm","format":"safetensors","precision":"BF16","reasoning_parser":"qwen3","yoruba_relevance":"general baseline; already smoke-run"},
+    {"key":"qwen3-8b","name":"Qwen3 8B","backend":"local","repo_id":"Qwen/Qwen3-8B","runtime":"vllm","format":"safetensors","precision":"BF16","reasoning_parser":"qwen3","yoruba_relevance":"general multilingual baseline"},
+    {"key":"nanbeige4.3-3b","name":"Nanbeige 4.3 3B","backend":"local","repo_id":"Nanbeige/Nanbeige4.3-3B","runtime":"vllm","format":"safetensors","precision":"BF16","reasoning_parser":"nanbeige","trust_remote_code":true,"yoruba_relevance":"card lists English and Chinese; exploratory only"},
+    {"key":"minicpm5-15b-a2.5b","name":"MiniCPM5 15B A2.5B Q4_K_M","backend":"local","repo_id":"openbmb/MiniCPM5-15B-A2.5B-GGUF","runtime":"llama.cpp","format":"gguf","weight_pattern":"*Q4_K_M.gguf","precision":"Q4_K_M","yoruba_relevance":"card lists English and Chinese; exploratory only"},
+    {"key":"nemotron-cascade-14b-thinking","name":"Nemotron Cascade 14B Thinking","backend":"local","repo_id":"nvidia/Nemotron-Cascade-14B-Thinking","runtime":"vllm","format":"safetensors","precision":"BF16","reasoning_parser":"qwen3","yoruba_relevance":"card lists English and Arabic; exploratory only"},
+    {"key":"afriquegemma-4b","name":"AfriqueGemma 4B","backend":"local","repo_id":"McGill-NLP/AfriqueGemma-4B","runtime":"vllm","format":"safetensors","precision":"BF16","instruction_tuned":false,"yoruba_relevance":"Yoruba is explicitly listed; base checkpoint, so chat behavior needs review"},
+    {"key":"afriqueqwen3.5-9b-50langs","name":"AfriqueQwen3.5 9B 50 Languages Instruct","backend":"local","repo_id":"McGill-NLP/AfriqueQwen3.5-9B-50Langs-Instruct-v1","runtime":"vllm","format":"safetensors","precision":"BF16","reasoning_parser":"qwen3","serving_profile":{"language_model_only":true,"max_model_len":12288},"yoruba_relevance":"Africa-focused instruction checkpoint; card has math results but does not explicitly name Yorùbá"},
+    {"key":"ministral3-14b-reasoning","name":"Ministral 3 14B Reasoning","backend":"local","repo_id":"mistralai/Ministral-3-14B-Reasoning-2512","runtime":"vllm","format":"safetensors","precision":"BF16","reasoning_parser":"mistral","required_packages":{"mistral_common":">=1.8.6"},"serving_profile":{"tokenizer_mode":"mistral","config_format":"mistral","load_format":"mistral","max_model_len":16384},"yoruba_relevance":"multilingual card; Yorùbá not listed"},
+    {"key":"gpt-oss-20b","name":"GPT-OSS 20B","backend":"local","repo_id":"openai/gpt-oss-20b","runtime":"vllm","format":"safetensors","precision":"MXFP4","reasoning_parser":"gpt_oss","yoruba_relevance":"general reasoning model; local route prioritizes API cost reduction"},
+    {"key":"gemma4-31b","name":"Gemma 4 31B IT","backend":"local","repo_id":"google/gemma-4-31B-it","runtime":"vllm","format":"safetensors","precision":"BF16","reasoning_parser":"gemma4","yoruba_relevance":"multilingual general model; requires thinking-template configuration"},
+    {"key":"qwen3.8-27b","name":"Qwen3.8 27B","backend":"local","repo_id":"Qwen/Qwen3.8-27B","runtime":"vllm","format":"safetensors","precision":"BF16","reasoning_parser":"qwen3","yoruba_relevance":"general multilingual reasoning candidate"},
+    {"key":"qwen4-35b-a3b","name":"Qwen4 35B A3B","backend":"local","repo_id":"Qwen/Qwen4-35B-A3B","runtime":"vllm","format":"safetensors","precision":"BF16","reasoning_parser":"qwen4","yoruba_relevance":"new model; BF16 memory is tight at current 85% GPU allocation"},
+    {"key":"sunflower-qwen3.5-9b","name":"Sunflower Qwen3.5 9B","backend":"local","repo_id":"Sunbird/Sunflower-Qwen3.5-9B","runtime":"vllm","format":"safetensors","precision":"BF16","reasoning_parser":"qwen3","serving_profile":{"max_model_len":8192,"quantization":"fp8","enable_thinking":false},"yoruba_relevance":"African-language model; card lists Yoruba as good-understanding and reports Yoruba benchmarks"},
+    {"key":"gpt-oss-120b","name":"GPT-OSS 120B","backend":"openrouter","repo_id":"openai/gpt-oss-120b","openrouter_id":"openai/gpt-oss-120b","runtime":"openrouter","format":"MXFP4","yoruba_relevance":"large open-weight comparison; API route as requested"},
+    {"key":"gemini-3.8-flash","name":"Gemini 3.8 Flash","backend":"openrouter","openrouter_id":"google/gemini-3.8-flash","runtime":"openrouter"},
+    {"key":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen","backend":"openrouter","openrouter_id":"google/gemini-4-hydrogen","runtime":"openrouter","yoruba_relevance":"lower-cost newer Gemini comparison"},
+    {"key":"gpt-5.6-luna","name":"GPT-5.6 Luna","backend":"openrouter","openrouter_id":"openai/gpt-5.6-luna","runtime":"openrouter"},
+    {"key":"gpt-5.5","name":"GPT-5.5","backend":"openrouter","openrouter_id":"openai/gpt-5.5","runtime":"openrouter"},
+    {"key":"claude-haiku-5.5","name":"Claude Haiku 5.5","backend":"openrouter","openrouter_id":"anthropic/claude-haiku-5.5","runtime":"openrouter"},
+    {"key":"claude-sonnet-5.5","name":"Claude Sonnet 5.5","backend":"openrouter","openrouter_id":"anthropic/claude-sonnet-5.5","runtime":"openrouter"}
+  ],
+  "reviewed_not_selected": [
+    {"repo_id":"black-forest-labs/flung-8b","reason":"Non-autoregressive language-flow architecture needs a different inference path; card lists English/Arabic and CC-BY-NC-4.0. Poor fit for the Yorùbá math comparison."},
+    {"repo_id":"meta-llama/Meta-Llama-3-8B-Instruct","reason":"Older gated checkpoint; Hub metadata lists English only. Can be swapped into the 20 if an English-only historical baseline is required."},
+    {"repo_id":"nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16","reason":"Not selected because its card does not list Yorùbá; Nemotron Cascade 14B Thinking is retained as the NVIDIA reasoning candidate."},
+    {"repo_id":"LiquidAI/LFM2.5-24B-A2B","reason":"Removed per user request; official card does not list Yorùbá among its supported languages."}
+  ]
+}

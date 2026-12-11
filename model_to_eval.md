@@ -7,26 +7,36 @@ Status legend: ✅ done · 🟡 in progress · ⬜ not started · 📋 planned
 
 ## 1. Model roster
 
-The fresh zero-shot comparison is capped at **12 distinct models**. The screenshot's size-and-accessibility grouping is used to balance small, mid-size, large open-weight, and closed-source systems. Provider aliases for the same checkpoint count as one model; provider/backend is recorded separately.
+The fresh zero-shot comparison is capped at **20 distinct checkpoints**. Provider aliases and local/API routes for the same checkpoint count once. The planned split is 13 server-local open-weight candidates and seven OpenRouter models (one open-weight large model plus six closed-source models).
 
-### 1a. Registered zero-shot roster (not yet smoke-tested)
+### 1a. Active 20-checkpoint roster
 
-| Tier | Key | Model ID | Access | Rationale |
-|---|---|---|---|---|
-| Small open-weight | qwen3-4b | `qwen/qwen3-4b` | OpenRouter | Small Qwen reasoning-capable baseline |
-| Mid open-weight | lfm2.5-24b-a2b | `liquid/lfm-2.5-24b-a2b` | OpenRouter | Current LFM2.5 24B MoE candidate |
-| Mid open-weight | ministral-3-14b-reasoning | `mistralai/ministral-14b-2512` | OpenRouter | Mistral reasoning representative |
-| Mid open-weight | gpt-oss-20b | `openai/gpt-oss-20b` | OpenRouter | Open-weight OpenAI mid-size model |
-| Mid open-weight | nemotron-3-nano-30b | `nvidia/nemotron-3-nano-30b-a3b` | OpenRouter | NVIDIA reasoning model |
-| Mid open-weight | gemma-4-31b | `google/gemma-4-31b-it` | OpenRouter | Current Gemma family candidate |
-| Mid open-weight | qwen3.5-35b-a3b | `qwen/qwen3.5-35b-a3b` | OpenRouter | Larger mid-size MoE candidate |
-| Large open-weight | deepseek-r1-distill-qwen-32b | `deepseek/deepseek-r1-distill-qwen-32b` | OpenRouter | DeepSeek distilled reasoning model; replaces retiring Llama 70B endpoint |
-| Large open-weight | gpt-oss-120b | `openai/gpt-oss-120b` | OpenRouter | Large open-weight comparison |
-| Large open-weight | qwen3-235b-thinking | `qwen/qwen3-235b-a22b-thinking-2507` | OpenRouter | Large MoE reasoning comparison |
-| Closed source | gemini-3.6-flash | `google/gemini-3.6-flash` | OpenRouter | Requested Google frontier-family comparison |
-| Closed source | claude-haiku-4-5 | `anthropic/claude-haiku-4.5` | OpenRouter | Fast closed-source reasoning comparison |
+| # | Key | Checkpoint / API ID | Route | Current status |
+|---:|---|---|---|---|
+| 1 | `qwen3-4b` | `Qwen/Qwen3-4B` | COMA local, vLLM | Existing local smoke; launcher supports it |
+| 2 | `qwen3-8b` | `Qwen/Qwen3-8B` | COMA local, vLLM | Launcher supports it; fresh smoke pending |
+| 3 | `nanbeige4.3-3b` | `Nanbeige/Nanbeige4.3-3B` | COMA local, vLLM | 4B BF16; requires Nanbeige parser check; card lists English/Chinese |
+| 4 | `minicpm5-15b-a2.5b` | `openbmb/MiniCPM5-15B-A2.5B-GGUF` (Q4_K_M) | COMA local, llama.cpp | 9.1 GB GGUF; needs llama.cpp runtime, not the current vLLM launcher |
+| 5 | `nemotron-cascade-14b-thinking` | `nvidia/Nemotron-Cascade-14B-Thinking` | COMA local, vLLM | 14B BF16; card lists English/Arabic |
+| 6 | `afriquegemma-4b` | `McGill-NLP/AfriqueGemma-4B` | COMA local, vLLM | Yorùbá is listed; base checkpoint, so instruction behavior needs review |
+| 7 | `afriqueqwen3.5-9b-50langs` | `McGill-NLP/AfriqueQwen3.5-9B-50Langs-Instruct-v1` | COMA local, vLLM | 9B BF16; confirm Yorùbá coverage and parser support |
+| 8 | `ministral3-14b-reasoning` | `mistralai/Ministral-3-14B-Reasoning-2512` | COMA local, vLLM | 14B BF16; `mistral` reasoning parser and `mistral_common` version check required |
+| 9 | `gpt-oss-20b` | `openai/gpt-oss-20b` | COMA local, vLLM | Prior API smoke; local parser/server profile pending |
+| 10 | `gemma4-31b` | `google/gemma-4-31B-it` | COMA local, vLLM | BF16 candidate; reasoning template configuration required |
+| 11 | `qwen3.8-27b` | `Qwen/Qwen3.8-27B` | COMA local, vLLM | 27B BF16; runtime/parser check pending |
+| 12 | `qwen4-35b-a3b` | `Qwen/Qwen4-35B-A3B` | COMA local candidate, vLLM | BF16 checkpoint is tight at current memory settings; check FP8/runtime support |
+| 13 | `sunflower-qwen3.5-9b` | `Sunbird/Sunflower-Qwen3.5-9B` | COMA local, vLLM | Yoruba listed as good-understanding; card reports Yoruba evaluation; FP8 profile is a candidate |
+| 14 | `gpt-oss-120b` | `openai/gpt-oss-120b` | OpenRouter | Large open-weight comparison, routed through API as requested |
+| 15 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | OpenRouter | Requested Flash comparison |
+| 16 | `gemini-4-hydrogen` | `google/gemini-4-hydrogen` | OpenRouter | Lower-cost newer Gemini comparison |
+| 17 | `gpt-5.6-luna` | `openai/gpt-5.6-luna` | OpenRouter | Current GPT-5.6 Luna endpoint |
+| 18 | `gpt-5.5` | `openai/gpt-5.5` | OpenRouter | Retained as the requested GPT-5.5 comparison |
+| 19 | `claude-haiku-5.5` | `anthropic/claude-haiku-5.5` | OpenRouter | Current Haiku family comparison |
+| 20 | `claude-sonnet-5.5` | `anthropic/claude-sonnet-5.5` | OpenRouter | Current Sonnet family comparison |
 
-The registered 12-model roster includes Mistral, Gemma, Nemotron, DeepSeek Distill, LFM, Gemini, and Haiku. Model IDs use the OpenRouter API. The endpoint catalog is dynamic; smoke-test access and save returned provider/model metadata before freezing the roster. `tiny-aya-l2-thinker` remains the planned fine-tuning base and is outside this 12-model zero-shot roster; its SFT result is a later, separately reported condition.
+The source of truth is [`scripts/cluster/model_roster.json`](scripts/cluster/model_roster.json). A checkpoint counts once even if we later switch its serving route. The OpenAI “GPT Luna” entry resolves to the current `openai/gpt-5.6-luna` endpoint; GPT-5.5 remains the second OpenAI comparison. Gemini 3.8 Flash is paired with the lower-cost Gemini 4 Hydrogen endpoint. The two Afrique models are the strongest Yorùbá-matched local candidates in this roster.
+
+Reviewed but not selected: `black-forest-labs/flung-8b` (English/Arabic language-flow model with a non-commercial license and a different serving path), `meta-llama/Meta-Llama-3-8B-Instruct` (older, gated, English-only baseline), and `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16` (no Yorùbá claim on its card; Nemotron Cascade is retained instead). LFM2.5 is removed per the user's request. `tiny-aya-l2-thinker` remains a separate later fine-tuning phase and is not counted among the 20 zero-shot checkpoints.
 
 ### 1b. Fine-tuned model (later phase)
 
@@ -57,14 +67,14 @@ The source master `translated/yor_all_new.csv`, including both original Yorùbá
 
 Plus an **English baseline** as the high-resource reference, using Base-style and English-CoT-style instructions.
 
-All six conditions are now implemented as explicit CLI options in the harness. Backtranslated condition requires a separately prepared `question_en_backtranslated` column. The shared completion cap is fixed at 8,192 tokens, the current maximum supported by LFM2.5-24B-A2B. Provider-specific reasoning-effort overrides are disabled to reduce hidden protocol differences.
+All six conditions are now implemented as explicit CLI options in the harness. Backtranslated condition requires a separately prepared `question_en_backtranslated` column. The shared completion cap is fixed at 8,192 tokens across models for comparable runs. Provider-specific reasoning-effort overrides are disabled to reduce hidden protocol differences.
 
 **Run behavior:** `scripts/13_evaluate_zeroshot.py` reads `yor_all_eval_v1.csv`, selects the field required by the condition, and stores JSONL per dataset hash, condition, and model. `yo_backtranslated` fails clearly until `question_en_backtranslated` is added. All conditions use the same boxed-answer extraction and scoring path.
 
 ### Splits & settings
 - Splits: `low` / `medium` / `high` / `top`, **125 each, 500 total**.
 - `temperature=0.1`; no provider-specific reasoning-effort override is sent.
-- Shared `max_completion_tokens=8192` to stay within the current LFM2.5-24B-A2B cap. Record truncations per response.
+- Shared `max_completion_tokens=8192` across all models. Record truncations per response.
 - Answer extraction: last `\boxed{}`.
 
 ### Metrics
@@ -93,7 +103,7 @@ One block **per (variant × prompting setup)**. Rows = models; columns = per-lev
 | R5 | Original English | Base (`en_base`) | ⬜ |
 | R6 | Original English | English-CoT (`en_cot`) | ⬜ |
 
-At the full 500-item setting, this is six blocks per model: four Yorùbá-origin conditions (three presented in Yorùbá and one backtranslated to English) plus two English references. A full 12-model run would require up to 36,000 item-model-condition calls; smoke tests and staged pilots can use fewer models/items and must be labelled separately. Use a non-`main` `--run-tag` for smoke checks so they cannot be reused as full-run responses.
+At the full 500-item setting, this is six blocks per model: four Yorùbá-origin conditions (three presented in Yorùbá and one backtranslated to English) plus two English references. A full 20-model run is up to 60,000 item-model-condition calls per variant; paired words+mixed evaluation can double that. Smoke tests and staged pilots should use fewer models/items and be labelled separately. Use a non-`main` `--run-tag` for smoke checks so they cannot be reused as full-run responses.
 
 > A transposed view (levels as rows, models as columns) can be generated from the same results for slide use.
 
@@ -101,7 +111,7 @@ At the full 500-item setting, this is six blocks per model: four Yorùbá-origin
 
 ## 4. Results
 
-No full benchmark results have been generated. Previous pilot outputs were deleted on 2026-10-16 at the user's request. A four-item gpt-oss-20b API smoke reached OpenRouter, but used a deliberately low 1,024-token cap and is stored separately under `smoke-20261017`; it is not research evidence.
+The repository includes historical exploratory outputs: four-item OpenRouter smoke runs and 500-item runs using earlier prompts and 2,000–3,000 completion-token caps. Those large runs have substantial truncation/unboxed-answer counts and do not meet the current technical gate; do not treat them as benchmark evidence. The December GPT-OSS-20B smoke is also exploratory (four questions per variant), though its outputs were complete and paired.
 
 ---
 
@@ -123,7 +133,7 @@ No full benchmark results have been generated. Previous pilot outputs were delet
 ```
 0. Setup & sources        →  1. Translate (done)  →  2. Expert audit (gate)
       →  3. Prepare active Yorùbá number-word field  →  4. Freeze + validate benchmark
-      →  5. Zero-shot prompting study (up to 12 models × 4 Yorùbá prompts + 2 English references)
+      →  5. Zero-shot prompting study (up to 20 models × 4 Yorùbá prompts + 2 English references)
       →  6. Fine-tune tiny-aya  →  7. Analysis  →  8. Write-up & release
 ```
 
@@ -134,7 +144,7 @@ No full benchmark results have been generated. Previous pilot outputs were delet
 | 2 | **Yorùbá language-expert audit** — fluency, math terminology, and flagged translations | 🟡 gate |
 | 3 | Prepare active `question_yor_num_words` field and optional backtranslation | 🟡 number-word view prepared; backtranslation script added |
 | 4 | Freeze benchmark variants + automated LaTeX/format validation | ⬜ |
-| 5 | Zero-shot study: up to 12 models × {Base, Yorùbá-CoT, English-CoT, Backtranslated} on number-word Yorùbá + 2 English references, full 500 | ⬜ harness updated; condition and roster smoke tests pending |
+| 5 | Zero-shot study: up to 20 models × {Base, Yorùbá-CoT, English-CoT, Backtranslated} on number-word Yorùbá + 2 English references, full 500 | ⬜ local preflight pending on COMA; then staged model smokes |
 | 6 | Fine-tune `tiny-aya-l2-thinker` on audited Yorùbá; eval on held-out | 📋 |
 | 7 | Analysis: prompting effect · numeral effect · SFT effect · reasoning-trace language | ⬜ |
 | 8 | Paper/report, dataset + prompts + code release | ⬜ |
@@ -149,7 +159,9 @@ No full benchmark results have been generated. Previous pilot outputs were delet
 
 ## 7. Next actions
 
-- [x] Register the 12-model roster on OpenRouter and replace the retiring DeepSeek Distill Llama endpoint
+- [x] Curate a 20-checkpoint roster with local and OpenRouter routes
+- [ ] Run the local metadata/runtime preflight on COMA; do not download weights until the candidate passes review
+- [ ] Smoke local checkpoints one at a time and add model-specific launcher profiles only after a clean server startup
 - [ ] Yorùbá expert audit of translated data (unblocks numeral pass + fine-tuning)
 - [x] Clear prior pilot outputs to establish a fresh evaluation run
 - [x] Repair the identified malformed decimal and math-number spans in `translated/yor_all_new.csv`
