@@ -18,14 +18,14 @@ The fresh zero-shot comparison is capped at **20 distinct checkpoints**. Provide
 | 3 | `nanbeige4.3-3b` | `Nanbeige/Nanbeige4.3-3B` | COMA local, vLLM | 4B BF16; requires Nanbeige parser check; card lists English/Chinese |
 | 4 | `minicpm5-15b-a2.5b` | `openbmb/MiniCPM5-15B-A2.5B-GGUF` (Q4_K_M) | COMA local, llama.cpp | 9.1 GB GGUF; needs llama.cpp runtime, not the current vLLM launcher |
 | 5 | `nemotron-cascade-14b-thinking` | `nvidia/Nemotron-Cascade-14B-Thinking` | COMA local, vLLM | 14B BF16; card lists English/Arabic |
-| 6 | `afriquegemma-4b` | `McGill-NLP/AfriqueGemma-4B` | COMA local, vLLM | Yorùbá is listed; base checkpoint, so instruction behavior needs review |
+| 6 | `afriquegemma-4b` | `McGill-NLP/AfriqueGemma-4B` | COMA local, vLLM | Yorùbá is listed; base checkpoint, smoke uses native chat template and default generation mode |
 | 7 | `afriqueqwen3.5-9b-50langs` | `McGill-NLP/AfriqueQwen3.5-9B-50Langs-Instruct-v1` | COMA local, vLLM | 9B BF16; confirm Yorùbá coverage and parser support |
 | 8 | `ministral3-14b-reasoning` | `mistralai/Ministral-3-14B-Reasoning-2512` | COMA local, vLLM | 14B BF16; `mistral` reasoning parser and `mistral_common` version check required |
 | 9 | `gpt-oss-20b` | `openai/gpt-oss-20b` | COMA local, vLLM | Prior API smoke; local parser/server profile pending |
 | 10 | `gemma4-31b` | `google/gemma-4-31B-it` | COMA local, vLLM | BF16 candidate; reasoning template configuration required |
 | 11 | `qwen3.8-27b` | `Qwen/Qwen3.8-27B` | COMA local, vLLM | 27B BF16; runtime/parser check pending |
 | 12 | `qwen4-35b-a3b` | `Qwen/Qwen4-35B-A3B` | COMA local candidate, vLLM | BF16 checkpoint is tight at current memory settings; check FP8/runtime support |
-| 13 | `sunflower-qwen3.5-9b` | `Sunbird/Sunflower-Qwen3.5-9B` | COMA local, vLLM | Yoruba listed as good-understanding; card reports Yoruba evaluation; FP8 profile is a candidate |
+| 13 | `sunflower-qwen3.5-9b` | `Sunbird/Sunflower-Qwen3.5-9B` | COMA local, vLLM | Yoruba listed as good-understanding; card reports Yoruba evaluation; FP8 8K profile, thinking off per card |
 | 14 | `gpt-oss-120b` | `openai/gpt-oss-120b` | OpenRouter | Large open-weight comparison, routed through API as requested |
 | 15 | `gemini-3.8-flash` | `google/gemini-3.8-flash` | OpenRouter | Requested Flash comparison |
 | 16 | `gemini-4-hydrogen` | `google/gemini-4-hydrogen` | OpenRouter | Lower-cost newer Gemini comparison |

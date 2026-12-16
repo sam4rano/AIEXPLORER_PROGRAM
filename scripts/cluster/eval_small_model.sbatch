@@ -12,22 +12,44 @@ cd "${SLURM_SUBMIT_DIR:?Submit from the repository root}"
 MODEL_ID=${1:-Qwen/Qwen3-4B}
 RUN_TAG=${2:?Usage: sbatch script MODEL_ID RUN_TAG [LIMIT_PER_LEVEL] [CONDITION ...]}
 LIMIT=${3:-1}
-THINKING_MODE=${THINKING_MODE:-on}
-THINKING_TOKEN_BUDGET=${THINKING_TOKEN_BUDGET:-3000}
+THINKING_MODE=${THINKING_MODE:-}
+THINKING_TOKEN_BUDGET=${THINKING_TOKEN_BUDGET:-}
 if (( $# >= 3 )); then shift 3; else set --; fi
 CONDITIONS=("$@")
 if (( ${#CONDITIONS[@]} == 0 )); then CONDITIONS=(yo_base yo_cot yo_en_cot); fi
 case "$MODEL_ID" in
   Qwen/Qwen3-4B|Qwen/Qwen3-8B)
     SERVING_ARGS=(--max-model-len 16384 --reasoning-parser qwen3)
+    PROFILE_THINKING=on
+    PROFILE_THINKING_BUDGET=3000
+    PRECISION_LABEL=BF16
     ;;
   McGill-NLP/AfriqueQwen3.5-9B-50Langs-Instruct-v1)
     # This Qwen3.5 checkpoint has no vision weights. Its model card requires
     # the language-only path and documents a 12,288-token context.
     SERVING_ARGS=(--language-model-only --max-model-len 12288 --reasoning-parser qwen3)
+    PROFILE_THINKING=on
+    PROFILE_THINKING_BUDGET=3000
+    PRECISION_LABEL=BF16
     ;;
-  *) echo 'This launcher supports Qwen3-4B/8B and AfriqueQwen3.5-9B-50Langs-Instruct-v1; other architectures need their own serving profile.' >&2; exit 1 ;;
+  Sunbird/Sunflower-Qwen3.5-9B)
+    # The model card lists Yorùbá support and recommends disabling thinking.
+    SERVING_ARGS=(--max-model-len 8192 --quantization fp8 --reasoning-parser qwen3)
+    PROFILE_THINKING=off
+    PROFILE_THINKING_BUDGET=0
+    PRECISION_LABEL=FP8
+    ;;
+  McGill-NLP/AfriqueGemma-4B)
+    # Base checkpoint. Use the model's own chat template without Qwen parser args.
+    SERVING_ARGS=(--max-model-len 8192)
+    PROFILE_THINKING=default
+    PROFILE_THINKING_BUDGET=0
+    PRECISION_LABEL=BF16
+    ;;
+  *) echo 'This launcher supports Qwen3-4B/8B, AfriqueQwen3.5-9B-50Langs-Instruct-v1, Sunflower-Qwen3.5-9B and AfriqueGemma-4B.' >&2; exit 1 ;;
 esac
+THINKING_MODE=${THINKING_MODE:-$PROFILE_THINKING}
+THINKING_TOKEN_BUDGET=${THINKING_TOKEN_BUDGET:-$PROFILE_THINKING_BUDGET}
 [[ "$RUN_TAG" =~ ^[A-Za-z0-9._-]+$ && "$RUN_TAG" != "." && "$RUN_TAG" != ".." ]] || { echo 'Invalid run tag'; exit 1; }
 [[ "$LIMIT" =~ ^(0|[1-9][0-9]{0,2})$ ]] || { echo 'Limit must be >=0'; exit 1; }
 (( LIMIT == 0 || LIMIT <= 125 )) || { echo 'Limit per difficulty must be 0 or at most 125'; exit 1; }
@@ -52,7 +74,7 @@ if [[ ! -s "$REV_FILE" ]]; then
 fi
 MODEL_REV=$(cat "$REV_FILE")
 [[ "$MODEL_REV" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid pinned checkpoint revision"; exit 1; }
-echo "Model $MODEL_ID@$MODEL_REV BF16, thinking=$THINKING_MODE, job=$SLURM_JOB_ID"
+echo "Model $MODEL_ID@$MODEL_REV $PRECISION_LABEL, thinking=$THINKING_MODE, job=$SLURM_JOB_ID"
 git rev-parse HEAD
 .venv/bin/python -m pip freeze > "logs/${RUN_TAG}-environment-${SLURM_JOB_ID}.txt"
 PORT=$(.venv/bin/python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
@@ -81,7 +103,7 @@ for condition in "${CONDITIONS[@]}"; do
   case "$condition" in en_base|en_cot|yo_backtranslated) VARIANT=words ;; esac
   .venv/bin/python scripts/13_evaluate_zeroshot.py \
     --model "local:${MODEL_ID##*/}" --local-base-url "http://127.0.0.1:$PORT/v1" \
-    --local-artifact "$MODEL_ID@$MODEL_REV BF16" --local-thinking "$THINKING_MODE" \
+    --local-artifact "$MODEL_ID@$MODEL_REV $PRECISION_LABEL" --local-thinking "$THINKING_MODE" \
     --variant "$VARIANT" --condition "$condition" --run-tag "$RUN_TAG" \
     --temperature 0.1 --max-tokens 5000 --thinking-token-budget "$THINKING_TOKEN_BUDGET" \
     --concurrency 4 --sleep 0 \

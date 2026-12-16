@@ -37,13 +37,20 @@ written but GPU or repository checks need attention; exit code 2 means the
 preflight could not initialize or save its report.
 
 The launcher `scripts/cluster/eval_small_model.sbatch` serves Qwen3-4B,
-Qwen3-8B, and `McGill-NLP/AfriqueQwen3.5-9B-50Langs-Instruct-v1`. The
+Qwen3-8B, `McGill-NLP/AfriqueQwen3.5-9B-50Langs-Instruct-v1`,
+`Sunbird/Sunflower-Qwen3.5-9B` and `McGill-NLP/AfriqueGemma-4B`. The
 AfriqueQwen3.5 profile uses vLLM's language-only mode, a 12,288-token context,
 the Qwen3 reasoning parser, and BF16. The model card states that this checkpoint
 has no vision weights and requires `--language-model-only`. The current COMA
 vLLM installation must still pass the roster preflight and successfully start
-the pinned server before it is considered runnable. Other vLLM architectures
-and the MiniCPM GGUF checkpoint are not wired into this launcher. MiniCPM
+the pinned server before it is considered runnable. Sunflower uses an FP8
+profile with an 8,192-token context and thinking disabled, following its
+[model card](https://huggingface.co/Sunbird/Sunflower-Qwen3.5-9B), which lists
+Yorùbá as well supported and says reasoning is not yet optimized. AfriqueGemma
+uses BF16 and an 8,192-token context with its native chat template and default
+generation mode. It is a base checkpoint, so smoke review must check whether it
+follows the evaluation prompt. These profiles record their different thinking
+settings in output metadata. Other vLLM architectures and the MiniCPM GGUF checkpoint are not wired into this launcher. MiniCPM
 requires a separate `llama.cpp` OpenAI-compatible server profile. Do not change
 the model alias to another backend or silently swap checkpoint precision within
 an existing run tag.
@@ -222,6 +229,12 @@ sbatch scripts/cluster/eval_small_model.sbatch Qwen/Qwen3-8B qwen3-8b-local-smok
 sbatch scripts/cluster/eval_small_model.sbatch \
   McGill-NLP/AfriqueQwen3.5-9B-50Langs-Instruct-v1 \
   afriqueqwen3.5-9b-yocot-smoke 1 yo_cot
+
+# Smoke-check Sunflower and AfriqueGemma using their rostered profiles:
+sbatch scripts/cluster/eval_small_model.sbatch \
+  Sunbird/Sunflower-Qwen3.5-9B sunflower-qwen3.5-9b-yocot-smoke 1 yo_cot
+sbatch scripts/cluster/eval_small_model.sbatch \
+  McGill-NLP/AfriqueGemma-4B afriquegemma-4b-yocot-smoke 1 yo_cot
 ```
 
 Inspect `logs/yor-small-eval-JOBID.out` and the run-specific server log. Batch
