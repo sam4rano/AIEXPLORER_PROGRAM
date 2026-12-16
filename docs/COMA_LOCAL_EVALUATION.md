@@ -36,11 +36,17 @@ with GPU and repository metadata available; exit code 1 means a report was
 written but GPU or repository checks need attention; exit code 2 means the
 preflight could not initialize or save its report.
 
-The launcher `scripts/cluster/eval_small_model.sbatch` still serves Qwen3-4B
-and Qwen3-8B only. Other vLLM architectures and the MiniCPM GGUF checkpoint
-are not wired into it yet. MiniCPM requires a separate `llama.cpp` OpenAI-
-compatible server profile. Do not change the model alias to another backend
-or silently swap checkpoint precision within an existing run tag.
+The launcher `scripts/cluster/eval_small_model.sbatch` serves Qwen3-4B,
+Qwen3-8B, and `McGill-NLP/AfriqueQwen3.5-9B-50Langs-Instruct-v1`. The
+AfriqueQwen3.5 profile uses vLLM's language-only mode, a 12,288-token context,
+the Qwen3 reasoning parser, and BF16. The model card states that this checkpoint
+has no vision weights and requires `--language-model-only`. The current COMA
+vLLM installation must still pass the roster preflight and successfully start
+the pinned server before it is considered runnable. Other vLLM architectures
+and the MiniCPM GGUF checkpoint are not wired into this launcher. MiniCPM
+requires a separate `llama.cpp` OpenAI-compatible server profile. Do not change
+the model alias to another backend or silently swap checkpoint precision within
+an existing run tag.
 
 ## Environment
 
@@ -215,6 +221,11 @@ sbatch scripts/cluster/eval_small_model.sbatch Qwen/Qwen3-4B qwen3-4b-local-full
 sbatch scripts/cluster/eval_small_model.sbatch Qwen/Qwen3-4B qwen3-4b-local-full 0
 # Smoke-check the 8B model before its full run:
 sbatch scripts/cluster/eval_small_model.sbatch Qwen/Qwen3-8B qwen3-8b-local-smoke 1
+
+# Smoke-check the AfriqueQwen3.5 African-language instruction model:
+sbatch scripts/cluster/eval_small_model.sbatch \
+  McGill-NLP/AfriqueQwen3.5-9B-50Langs-Instruct-v1 \
+  afriqueqwen3.5-9b-yocot-smoke 1 yo_cot
 ```
 
 Inspect `logs/yor-small-eval-JOBID.out` and the run-specific server log. Batch

@@ -18,8 +18,15 @@ if (( $# >= 3 )); then shift 3; else set --; fi
 CONDITIONS=("$@")
 if (( ${#CONDITIONS[@]} == 0 )); then CONDITIONS=(yo_base yo_cot yo_en_cot); fi
 case "$MODEL_ID" in
-  Qwen/Qwen3-4B|Qwen/Qwen3-8B) ;;
-  *) echo 'This launcher supports Qwen3-4B/8B; other architectures need their own parser/config.' >&2; exit 1 ;;
+  Qwen/Qwen3-4B|Qwen/Qwen3-8B)
+    SERVING_ARGS=(--max-model-len 16384 --reasoning-parser qwen3)
+    ;;
+  McGill-NLP/AfriqueQwen3.5-9B-50Langs-Instruct-v1)
+    # This Qwen3.5 checkpoint has no vision weights. Its model card requires
+    # the language-only path and documents a 12,288-token context.
+    SERVING_ARGS=(--language-model-only --max-model-len 12288 --reasoning-parser qwen3)
+    ;;
+  *) echo 'This launcher supports Qwen3-4B/8B and AfriqueQwen3.5-9B-50Langs-Instruct-v1; other architectures need their own serving profile.' >&2; exit 1 ;;
 esac
 [[ "$RUN_TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo 'Invalid run tag'; exit 1; }
 [[ "$LIMIT" =~ ^[0-9]+$ ]] || { echo 'Limit must be >=0'; exit 1; }
@@ -42,8 +49,8 @@ MODEL_REV=$(cat "$REV_FILE")
 PORT=$(.venv/bin/python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 .venv/bin/vllm serve "$MODEL_ID" --revision "$MODEL_REV" \
   --served-model-name "${MODEL_ID##*/}" --host 127.0.0.1 --port "$PORT" \
-  --dtype bfloat16 --max-model-len 16384 --gpu-memory-utilization 0.85 \
-  --reasoning-parser qwen3 > "logs/${RUN_TAG}-server-${SLURM_JOB_ID}.log" 2>&1 &
+  --dtype bfloat16 --gpu-memory-utilization 0.85 "${SERVING_ARGS[@]}" \
+  > "logs/${RUN_TAG}-server-${SLURM_JOB_ID}.log" 2>&1 &
 SERVER_PID=$!
 trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
 ready=0
