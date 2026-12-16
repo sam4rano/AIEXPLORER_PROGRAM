@@ -71,12 +71,11 @@ Use your approved cluster storage for HF_HOME if model caches exceed your home
 quota. Preserve dataset hashes and copy `translated/yor_all_eval_v1.csv` from
 the project; local PolyMath evaluation does not require the DeepMath training CSV.
 
-## Allocate a GPU inside tmux
+## Optional interactive allocation
 
 On the login node:
 
 ```bash
-tmux new -s yor-eval
 salloc -p compute --gres gpu:nvidia:1 -c 8 --mem 64G -t 12:00:00
 hostname
 nvidia-smi
@@ -86,11 +85,11 @@ cd ~/AIEXPLORER_PROGRAM
 COMA documents that salloc opens a shell on the allocated node. Run the server
 and evaluator in that shell. The compute partition uses H100/H200 nodes; inspect
 `nvidia-smi` rather than assuming A10G hardware. Jobs have a 24-hour maximum;
-tmux preserves terminal sessions, not expired Slurm allocations.
+Use the batch launcher below for unattended jobs.
 
 ## First serve a small model
 
-This Qwen3-4B example checks the pipeline; it does not replace the eight-model
+This Qwen3-4B example checks the pipeline; it does not replace the 20-model
 research selection. Resolve an immutable revision before starting:
 
 ```bash
@@ -153,7 +152,7 @@ are separate directories; do not confuse four difficulty levels with prompt
 conditions. Keep the same generation cap and thinking policy when comparing
 conditions; a base prompt need not disable the model's native thinking.
 
-Detach with Ctrl-B then D. Reconnect with `tmux attach -t yor-eval`. On completion,
+Keep this interactive shell open until completion. Then
 `kill "$SERVER_PID"` stops the server and `exit` releases the GPU allocation.
 On resubmission start the same checkpoint server and rerun the same evaluation
 command/tag to resume completed responses. Do not change the checkpoint,
@@ -166,8 +165,7 @@ Outputs are under:
 JSONL records retain prompts, final responses, reasoning, correctness, usage,
 finish reason, latency, artifact identity and thinking settings. The existing
 summary reports accuracy per difficulty, DW-ACC, errors and missing boxes.
-This change does not add an XLSX exporter or a bulk Tiny Aya adapter backend.
-A model-specific local server is still needed for the original/adapter comparison.
+For the separate NF4 base and adapter comparison see the [training guide](../finetuning/tiny_aya_l2_thinker/README.md).
 
 Choose additional models after checking GPU VRAM, checkpoint size, quantization
 and runtime support. One H100/H200 can handle more than the previously discussed
@@ -180,9 +178,8 @@ https://docs.vllm.ai/en/stable/cli/serve/
 
 ## Recommended small-local / large-OpenRouter workflow
 
-Use `scripts/cluster/eval_small_model.sbatch` to start a Qwen3-4B or Qwen3-8B
-server and evaluate it in the same GPU allocation. This launcher is specific
-to Qwen3; the evaluator and smoke checker below work with any registered model
+Use `scripts/cluster/eval_small_model.sbatch` to start a Qwen3-4B, Qwen3-8B or AfriqueQwen3.5-9B-50Langs-Instruct-v1
+server and evaluate it in the same GPU allocation. The evaluator and smoke checker below work with any registered model
 or OpenAI-compatible local server. The active 20-model roster separates local
 candidates from OpenRouter models; a larger checkpoint is not automatically
 an API-only model if it passes the local preflight and server smoke. Active MoE
@@ -194,8 +191,7 @@ From the cloned repository on COMA, after installing the environment above:
 source .venv/bin/activate
 python -m pip install -r scripts/cluster/requirements-eval.txt
 mkdir -p logs
-tmux new -s yor-eval
-# Four questions per condition, three conditions; 3,000-token reasoning cap.
+# Four IDs per variant across three paired conditions, 24 requests.
 sbatch scripts/cluster/eval_small_model.sbatch Qwen/Qwen3-4B qwen3-4b-local-smoke 1
 squeue -u "$USER"
 ```
@@ -211,7 +207,7 @@ THINKING_MODE=off THINKING_TOKEN_BUDGET=0 sbatch scripts/cluster/eval_small_mode
 Treat thinking-on and thinking-off as separate model settings in every report.
 
 The third argument is questions per difficulty; **0 means all 500**, while 1
-means four questions total per condition. Defaults are yo_base, yo_cot and
+means four IDs per variant. Defaults are yo_base, yo_cot and
 yo_en_cot. Optional condition arguments override those defaults:
 
 ```bash
@@ -229,20 +225,21 @@ sbatch scripts/cluster/eval_small_model.sbatch \
 ```
 
 Inspect `logs/yor-small-eval-JOBID.out` and the run-specific server log. Batch
-jobs survive SSH disconnection without tmux; tmux is useful for monitoring.
+jobs survive SSH disconnection. Reconnect, run `squeue -u "$USER"` and inspect the same log.
 Re-submit identical arguments to resume a run after its allocation ends.
 The launcher pins the checkpoint revision, saves the serving environment,
 uses BF16, enables thinking and separates parsed reasoning from final text.
 The 5,000 output-token budget covers generated reasoning plus the final answer.
-For local Qwen3, the launcher caps reasoning at 3,000 tokens so it can continue
+For local Qwen3, the launcher requests a thinking budget of 3,000 tokens so it can continue
 to the answer within the same completion. For OpenRouter, pass
 `--reasoning-token-budget 3000`; the evaluator checks live model metadata and
 uses the advertised direct or effort-mapped control. Models without advertised
-reasoning controls receive no separate reasoning cap. This does not guarantee correctness. Count
-length finishes and missing boxes; the smoke job runs a technical gate that
-requires complete, paired, boxed, untruncated, error-free outputs. That gate
-does not grade answer quality. Review Yorùbá language compliance and math
-validity before starting a full run. vLLM documents the per-request control as
+reasoning controls receive no separate reasoning cap. The [OpenRouter provider filter](https://openrouter.ai/docs/guides/routing/provider-selection) requires support for the submitted parameters. Record returned usage where available. A requested budget alone cannot establish how many reasoning tokens were used.
+The smoke checker fails on coverage, request and metadata errors. Truncations
+and missing boxes are output flags and can overlap. Add `--strict-output`
+to the checker for a separate format diagnostic. Preserve all generated
+outputs, including empty text and repetitions. Check language and math
+separately. vLLM documents the per-request control as
 [`thinking_token_budget`](https://docs.vllm.ai/en/stable/features/reasoning_outputs/#thinking-budget-control).
 
 For larger models, run the existing OpenRouter backend from `.venv`:
@@ -265,24 +262,34 @@ local runs. `--reasoning-effort none` sends no explicit reasoning-effort control
 on OpenRouter; provider defaults may differ from local thinking mode, so retain
 that distinction in comparisons. This launcher does not add provider pinning.
 
-## tmux and the 5,000-token budget
+## Rescore the completed COMA runs offline
 
-Start all interactive work in `tmux new -s yor-eval` (or reattach with
-`tmux attach -t yor-eval`). Submit jobs and follow logs from that session.
-Detach with Ctrl-B then D. Slurm owns the batch process, so it also survives
-a terminal disconnect independently of tmux. The launcher requests a maximum
-of 5,000 generated tokens per response, including thinking and final answer.
-Changing the launcher does not change jobs already submitted: cancel the old
-job and resubmit with a fresh tag containing `5k` to avoid mixing budgets.
+From the updated COMA checkout with the original raw JSONL files, run
+
+```bash
+source .venv/bin/activate
+python scripts/13_evaluate_zeroshot.py --score-only --model local:Qwen3-4B \
+  --variant both --condition yo_cot --run-tag qwen3-4b-full-yocot-20261214
+python scripts/13_evaluate_zeroshot.py --score-only --model local:Qwen3-8B \
+  --variant both --condition yo_cot --run-tag qwen3-8b-yocot-thinking-full-20261215
+```
+
+No GPU or API key is needed. The scorer validates the stored prompts, references,
+IDs and hashes, then recomputes from the visible responses into `rescore-boxed-v2/`
+inside each condition and paired report directory. The originals stay intact.
+Check 500 IDs per variant, zero request errors and the original generation
+settings. Preserve the earlier reports as legacy scores. Use one scorer across
+models. When validation fails, recover the matching dataset and raw records
+before deciding whether any generation needs repeating.
 
 ## Paired numeral evaluation and shareable reports
 
-The batch launcher now uses `--variant both` automatically. Each condition runs
+The batch launcher uses `--variant both` for `yo_base`, `yo_cot` and `yo_en_cot`. Each runs
 500 word-version questions and the same 500 mixed-version questions (1,000
 responses per condition). A smoke with limit 1 runs 8 responses per condition,
 24 across the three default conditions. Single variants are `--variant words`
 and `--variant mixed`. The default for direct evaluator calls remains words
-for compatibility with previous commands.
+for compatibility with previous commands. English and backtranslated references use only `--variant words`, one request per ID.
 
 Both sources must be present: `translated/yor_all_eval_v1.csv` (the cleaned
 word version) and `translated/yor_all_new.csv` (original `question_yor`).
@@ -305,7 +312,11 @@ JSONL remains the audit source. Formula-like text is escaped on export.
 A comparison workbook and CSV tables are saved to
 `translated/eval_zeroshot_v1/paired_reports/RUN_TAG/CONDITION/` after both finish.
 They show paired answers, correctness, errors and counts of questions where
-only one variant succeeds. New mixed-version outputs use a combined hash of
+only one variant succeeds. Pairwise accuracy uses pairs with two successful requests.
+Check `Paired_summary.csv` for all 500 pairs, 183 changed prompts and 317
+identical prompts. Changed counts are 117 low, 36 medium, 21 high and 9 top.
+Only one prompt differs in the four-ID smoke. Avoid causal conclusions about
+numerals before reviewing other wording changes. New mixed-version outputs use a combined hash of
 both input files. Original word-version paths remain compatible.
 
 Use a fresh tag for the paired 5k run. Re-running identical settings resumes;
@@ -313,7 +324,7 @@ changing temperature, token cap, prompt version, artifact identity or thinking
 mode requires a new tag. Malformed JSONL is rejected before append. Independent
 processes must not write the same run/model/condition concurrently.
 
-For example, from tmux on COMA:
+From the COMA login node, run
 
 ```bash
 mkdir -p logs

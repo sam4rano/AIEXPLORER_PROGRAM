@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 """Fail a bounded paired smoke for local or API-backed models."""
 import argparse
-import json
+import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from math_protocol import SETTINGS, load_records, rescore
+
 RESULTS = ROOT / "translated" / "eval_zeroshot_v1"
+REFERENCES = {"en_base", "en_cot", "yo_backtranslated"}
 VARIANTS = ("yor_num_words_v1", "yor_num_mixed_v1")
 
 
@@ -20,8 +25,9 @@ def load_variant(variant, run_tag, condition, limit, max_tokens):
     expected_n = 4 * limit
     models = {}
     failures = []
+    warnings = []
     for path in files:
-        records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        records = rescore(load_records(path))
         model = records[0].get("model_key") if records else path.stem
         if not model or model in models:
             failures.append(f"{variant}/{condition}: duplicate or missing model key in {path.name}")
@@ -45,10 +51,11 @@ def load_variant(variant, run_tag, condition, limit, max_tokens):
                 failures.append(f"{variant}/{condition}/{model}/{item_id}: max-token metadata mismatch")
             if r.get("error"):
                 failures.append(f"{variant}/{condition}/{model}/{item_id}: request error")
+                continue
             if r.get("finish_reason") == "length":
-                failures.append(f"{variant}/{condition}/{model}/{item_id}: truncated at token limit")
+                warnings.append(f"{variant}/{condition}/{model}/{item_id}: truncated at token limit")
             if r.get("extracted") is None:
-                failures.append(f"{variant}/{condition}/{model}/{item_id}: no boxed answer")
+                warnings.append(f"{variant}/{condition}/{model}/{item_id}: no boxed answer")
         if len(versions) != 1 or None in versions:
             failures.append(f"{variant}/{condition}/{model}: mixed or missing prompt versions")
         if len(rows) != expected_n:
@@ -56,7 +63,7 @@ def load_variant(variant, run_tag, condition, limit, max_tokens):
         if any(n != limit for n in levels.values()):
             failures.append(f"{variant}/{condition}/{model}: level counts {levels}, expected {limit} each")
         models[model] = rows
-    return models, failures
+    return models, failures, warnings
 
 
 def main():
@@ -65,20 +72,25 @@ def main():
     ap.add_argument("limit", type=int, help="Questions per difficulty")
     ap.add_argument("conditions", nargs="+", choices=("yo_base", "yo_cot", "yo_en_cot", "yo_backtranslated", "en_base", "en_cot"))
     ap.add_argument("--max-tokens", type=int, default=5000)
+    ap.add_argument("--strict-output", action="store_true", help="Also fail on truncation and missing boxes")
     args = ap.parse_args()
+    if args.run_tag in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9._-]+", args.run_tag):
+        ap.error("Invalid run tag")
     if args.limit <= 0 or args.limit > 125 or args.max_tokens <= 0:
         ap.error("limit must be 1-125 and max-tokens must be positive")
 
     failures = []
+    warnings = []
     for condition in args.conditions:
         paired = {}
-        for variant in VARIANTS:
+        for variant in (VARIANTS[:1] if condition in REFERENCES else VARIANTS):
             try:
-                rows, issues = load_variant(variant, args.run_tag, condition, args.limit, args.max_tokens)
+                rows, issues, flags = load_variant(variant, args.run_tag, condition, args.limit, args.max_tokens)
+                warnings.extend(flags)
                 paired[variant] = rows
                 failures.extend(issues)
                 print(f"{variant}/{condition}: {len(rows)} model output(s); {len(issues)} technical issue(s)")
-            except (OSError, ValueError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError) as exc:
                 failures.append(str(exc))
                 print(f"{variant}/{condition}: FAIL — {exc}")
         if len(paired) == 2:
@@ -91,8 +103,16 @@ def main():
                     continue
                 for item_id in words[model]:
                     a, b = words[model][item_id], mixed[model][item_id]
+                    if any(a.get(k) != b.get(k) for k in SETTINGS):
+                        failures.append(f"{condition}/{model}/{item_id}: paired settings mismatch")
                     if a.get("split") != b.get("split") or a.get("expected_answer") != b.get("expected_answer"):
                         failures.append(f"{condition}/{model}/{item_id}: paired label mismatch")
+    print(f"MODEL OUTPUT FLAGS: {len(warnings)} (may overlap)")
+    if args.strict_output:
+        failures.extend(warnings)
+    else:
+        for flag in warnings:
+            print(f"- {flag}")
     if failures:
         print(f"SMOKE TECHNICAL GATE: FAIL ({len(failures)} issue(s))")
         for item in failures:

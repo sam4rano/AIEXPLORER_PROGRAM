@@ -13,8 +13,8 @@ The fresh zero-shot comparison is capped at **20 distinct checkpoints**. Provide
 
 | # | Key | Checkpoint / API ID | Route | Current status |
 |---:|---|---|---|---|
-| 1 | `qwen3-4b` | `Qwen/Qwen3-4B` | COMA local, vLLM | Existing local smoke; launcher supports it |
-| 2 | `qwen3-8b` | `Qwen/Qwen3-8B` | COMA local, vLLM | Launcher supports it; fresh smoke pending |
+| 1 | `qwen3-4b` | `Qwen/Qwen3-4B` | COMA local, vLLM | Full paired `yo_cot` logged, offline rescore pending |
+| 2 | `qwen3-8b` | `Qwen/Qwen3-8B` | COMA local, vLLM | Full paired `yo_cot` logged, offline rescore pending |
 | 3 | `nanbeige4.3-3b` | `Nanbeige/Nanbeige4.3-3B` | COMA local, vLLM | 4B BF16; requires Nanbeige parser check; card lists English/Chinese |
 | 4 | `minicpm5-15b-a2.5b` | `openbmb/MiniCPM5-15B-A2.5B-GGUF` (Q4_K_M) | COMA local, llama.cpp | 9.1 GB GGUF; needs llama.cpp runtime, not the current vLLM launcher |
 | 5 | `nemotron-cascade-14b-thinking` | `nvidia/Nemotron-Cascade-14B-Thinking` | COMA local, vLLM | 14B BF16; card lists English/Arabic |
@@ -55,7 +55,7 @@ Reviewed but not selected: `black-forest-labs/flung-8b` (English/Arabic language
 |---|---|---|
 | **`question_yor_num_words`** | Cleaned derived copy of `yor_num_translated` in `translated/yor_all_eval_v1.csv` | 🟢 prepared; three exact repeated Yorùbá word glosses removed in the derived file only |
 
-The source master `translated/yor_all_new.csv`, including both original Yorùbá columns, remains unchanged. The derived evaluation view contains the 500 standard IDs (125 per level) and excludes supplementary `low-en-500`; see `README.md` and the cleaning report for exact transformations. The mixed `question_yor` rendering is deferred in this first evaluation.
+The source master `translated/yor_all_new.csv`, including both original Yorùbá columns, remains unchanged. The derived evaluation view contains the 500 standard IDs (125 per level) and excludes supplementary `low-en-500`; see `README.md` and the cleaning report for exact transformations. Both variants are active. Of 500 pairs, 183 differ and 317 have identical prompts.
 
 ### Prompting setups (from PluraMath, §4.1 / Appendix E)
 | Setup | Problem language | Reasoning language |
@@ -67,15 +67,15 @@ The source master `translated/yor_all_new.csv`, including both original Yorùbá
 
 Plus an **English baseline** as the high-resource reference, using Base-style and English-CoT-style instructions.
 
-All six conditions are now implemented as explicit CLI options in the harness. Backtranslated condition requires a separately prepared `question_en_backtranslated` column. The shared completion cap is fixed at 8,192 tokens across models for comparable runs. Provider-specific reasoning-effort overrides are disabled to reduce hidden protocol differences.
+The launcher runs the three Yorùbá conditions on both renderings, and the three English references once each. Backtranslation uses a separate derived file.
 
 **Run behavior:** `scripts/13_evaluate_zeroshot.py` reads `yor_all_eval_v1.csv`, selects the field required by the condition, and stores JSONL per dataset hash, condition, and model. `yo_backtranslated` fails clearly until `question_en_backtranslated` is added. All conditions use the same boxed-answer extraction and scoring path.
 
 ### Splits & settings
 - Splits: `low` / `medium` / `high` / `top`, **125 each, 500 total**.
-- `temperature=0.1`; no provider-specific reasoning-effort override is sent.
-- Shared `max_completion_tokens=8192` across all models. Record truncations per response.
-- Answer extraction: last `\boxed{}`.
+- `temperature=0.1`. COMA requests thinking on with 3,000 tokens inside the completion cap. Record the actual backend and requested controls.
+- Shared `max_completion_tokens=5000` across all models. Record truncations per response.
+- `boxed-v2` scores the last `\boxed{...}` in the visible response. Missing or malformed boxes count as incorrect. Exclude request errors and report them separately.
 
 ### Metrics
 - **Per level:** accuracy on low / medium / high / top.
@@ -97,13 +97,16 @@ One block **per (variant × prompting setup)**. Rows = models; columns = per-lev
 | # | Variant | Prompt | Status |
 |---|---|---|---|
 | R1 | Yorùbá number words | Base (`yo_base`) | ⬜ |
-| R2 | Yorùbá number words | Yorùbá-CoT (`yo_cot`) | ⬜ |
+| R2 | Yorùbá number words | Yorùbá-CoT (`yo_cot`) | Qwen3-4B and 8B logged |
 | R3 | Yorùbá number words | English-CoT (`yo_en_cot`) | ⬜ |
 | R4 | Backtranslated English (`yo_backtranslated`) | Base-style | ⬜ translation column pending |
 | R5 | Original English | Base (`en_base`) | ⬜ |
 | R6 | Original English | English-CoT (`en_cot`) | ⬜ |
+| R7 | Mixed Yorùbá | Base (`yo_base`) | ⬜ |
+| R8 | Mixed Yorùbá | Yorùbá-CoT (`yo_cot`) | Qwen3-4B and 8B logged |
+| R9 | Mixed Yorùbá | English-CoT (`yo_en_cot`) | ⬜ |
 
-At the full 500-item setting, this is six blocks per model: four Yorùbá-origin conditions (three presented in Yorùbá and one backtranslated to English) plus two English references. A full 20-model run is up to 60,000 item-model-condition calls per variant; paired words+mixed evaluation can double that. Smoke tests and staged pilots should use fewer models/items and be labelled separately. Use a non-`main` `--run-tag` for smoke checks so they cannot be reused as full-run responses.
+Nine blocks per model give 4,500 responses, up to 90,000 across 20 checkpoints before retries and pilots. Keep smoke tags separate.
 
 > A transposed view (levels as rows, models as columns) can be generated from the same results for slide use.
 
@@ -111,7 +114,7 @@ At the full 500-item setting, this is six blocks per model: four Yorùbá-origin
 
 ## 4. Results
 
-The repository includes historical exploratory outputs: four-item OpenRouter smoke runs and 500-item runs using earlier prompts and 2,000–3,000 completion-token caps. Those large runs have substantial truncation/unboxed-answer counts and do not meet the current technical gate; do not treat them as benchmark evidence. The December GPT-OSS-20B smoke is also exploratory (four questions per variant), though its outputs were complete and paired.
+The repository includes historical exploratory outputs: four-item OpenRouter smoke runs and 500-item runs using earlier prompts and 2,000–3,000 completion-token caps. Those large runs have substantial truncation/unboxed-answer counts and used a different generation protocol; do not treat them as benchmark evidence. The December GPT-OSS-20B smoke is also exploratory (four questions per variant), though its outputs were complete and paired.
 
 ---
 
@@ -133,7 +136,7 @@ The repository includes historical exploratory outputs: four-item OpenRouter smo
 ```
 0. Setup & sources        →  1. Translate (done)  →  2. Expert audit (gate)
       →  3. Prepare active Yorùbá number-word field  →  4. Freeze + validate benchmark
-      →  5. Zero-shot prompting study (up to 20 models × 4 Yorùbá prompts + 2 English references)
+      →  5. Zero-shot prompting study (up to 20 models × 3 paired Yorùbá prompts + 3 single references)
       →  6. Fine-tune tiny-aya  →  7. Analysis  →  8. Write-up & release
 ```
 
@@ -144,7 +147,7 @@ The repository includes historical exploratory outputs: four-item OpenRouter smo
 | 2 | **Yorùbá language-expert audit** — fluency, math terminology, and flagged translations | 🟡 gate |
 | 3 | Prepare active `question_yor_num_words` field and optional backtranslation | 🟡 number-word view prepared; backtranslation script added |
 | 4 | Freeze benchmark variants + automated LaTeX/format validation | ⬜ |
-| 5 | Zero-shot study: up to 20 models × {Base, Yorùbá-CoT, English-CoT, Backtranslated} on number-word Yorùbá + 2 English references, full 500 | ⬜ local preflight pending on COMA; then staged model smokes |
+| 5 | Zero-shot study across nine blocks per checkpoint | Paired `yo_cot` logged for the two Qwen3 sizes, rescoring pending |
 | 6 | Fine-tune `tiny-aya-l2-thinker` on audited Yorùbá; eval on held-out | 📋 |
 | 7 | Analysis: prompting effect · numeral effect · SFT effect · reasoning-trace language | ⬜ |
 | 8 | Paper/report, dataset + prompts + code release | ⬜ |
@@ -171,6 +174,6 @@ The repository includes historical exploratory outputs: four-item OpenRouter smo
 - [ ] Pilot a small, stratified subset with representative models; label it exploratory
 - [x] Confirm OpenRouter access with an isolated four-item smoke; prompt-condition smoke at the standard token cap remains pending
 - [ ] Generate the backtranslation column with `scripts/18_backtranslate_yoruba_eval.py` before `yo_backtranslated`
-- [ ] Run the 4 Yorùbá prompt conditions and 2 English references for selected models
+- [ ] Run the 3 paired Yorùbá conditions and 3 single references for selected models
 - [ ] Fine-tune `tiny-aya-l2-thinker` on audited data
 - [ ] English baseline runs

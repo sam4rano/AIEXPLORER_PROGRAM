@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Zero-shot evaluation of the prepared Yorùbá PolyMath benchmark.
 
-Follows the PLURAMATH protocol (Dementieva et al.):
+Adapts the PLURAMATH protocol (Dementieva et al.):
   Conditions    : yo_base, yo_cot, yo_en_cot, yo_backtranslated, en_base, en_cot
-  Hyperparams   : temperature=0.1, max_completion_tokens=8192
-  Metric        : exact match of the content of \\boxed{}, per difficulty level,
+  Hyperparams   : temperature=0.1, max_completion_tokens=5000
+  Metric        : normalized match of the content of \\boxed{}, per difficulty level,
                   plus difficulty-weighted accuracy
                   DW-ACC = (a_low + 2*a_medium + 4*a_high + 8*a_top) / 15
 
-Results are written under translated/eval_zeroshot_v1/<dataset-hash>/<condition>/,
+Results are written under translated/eval_zeroshot_v1/<variant>/<dataset-hash>/<run-tag>/<condition>/,
 so each data snapshot and prompt condition has separate resumable JSONL output.
 
 Usage:
@@ -19,19 +19,21 @@ Usage:
 
 import argparse
 import csv
+import math
 import hashlib
 import json
 import os
 import random
 import re
 import sys
-import subprocess
 import time
 from urllib.request import Request, urlopen
 from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
+from math_protocol import (CONDITIONS, PROMPT_VERSION, SCORER_VERSION, build_prompt,
+                           extract_boxed, is_correct, load_records, rescore)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
@@ -46,11 +48,8 @@ SPLITS = ["low", "medium", "high", "top"]
 SPLIT_WEIGHTS = {"low": 1, "medium": 2, "high": 4, "top": 8}
 
 DEFAULT_TEMPERATURE = 0.1
-MAX_TOKENS = 8192  # fixed shared completion cap for comparable evaluation runs
+MAX_TOKENS = 5000  # fixed shared completion cap for comparable evaluation runs
 REASONING_EFFORTS = ("none", "low", "medium", "high", "xhigh")
-
-YOR_CLOSING = "Ṣe akiyesi: Jọwọ fi idahun ikẹhin sinu $\\boxed{}$"
-EN_CLOSING = "Note: Please put the final answer in $\\boxed{}$"
 
 # Active OpenRouter roster (the 20-checkpoint roster is in
 # scripts/cluster/model_roster.json). Local checkpoints use local:<served-name>.
@@ -83,29 +82,45 @@ LEGACY_MODELS = {
     "claude-haiku-4-5": {"backend": "openrouter", "model": "anthropic/claude-haiku-4.5"},
 }
 
-CONDITIONS = ("yo_base", "yo_cot", "yo_en_cot", "yo_backtranslated", "en_base", "en_cot")
 DATA_VARIANT = "yor_num_words_v1"
-PROMPT_VERSION = "yor-polymath-prompts-v2"
 DATASET_SHA256 = hashlib.sha256(DATASET_PATH.read_bytes()).hexdigest() if DATASET_PATH.exists() else "missing"
 
 
 # ── question loading ────────────────────────────────────────────
+def dataset_for(condition: str) -> Path:
+    if condition != "yo_backtranslated":
+        return DATASET_PATH
+    path = TRANSLATED_DIR / "yor_all_eval_v1_backtranslated.csv"
+    report = TRANSLATED_DIR / "yor_all_eval_v1_backtranslation_report.json"
+    if path.is_file() and report.is_file() and DATASET_PATH.is_file():
+        meta = json.loads(report.read_text(encoding="utf-8"))
+        if (meta.get("input_evaluation_csv_sha256") == hashlib.sha256(DATASET_PATH.read_bytes()).hexdigest()
+                and meta.get("evaluation_csv_sha256") == hashlib.sha256(path.read_bytes()).hexdigest()):
+            return path
+    sys.exit("Missing or stale backtranslation. Run scripts/18_backtranslate_yoruba_eval.py")
+
+
 def load_questions(condition: str, limit: int | None = None) -> list[dict]:
-    if not DATASET_PATH.exists():
-        sys.exit(f"Missing {DATASET_PATH}; run scripts/17_prepare_yoruba_eval.py")
-    with DATASET_PATH.open(encoding="utf-8", newline="") as handle:
+    dataset = dataset_for(condition)
+    if not dataset.exists():
+        sys.exit(f"Missing {dataset}; run scripts/17_prepare_yoruba_eval.py")
+    with dataset.open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     required = {"id", "split", "question_en", "question_yor_num_words", "answer"}
     missing = sorted(required - set(rows[0] if rows else []))
     if missing:
-        sys.exit(f"{DATASET_PATH} is missing columns: {missing}; regenerate the evaluation CSV")
+        sys.exit(f"{dataset} is missing columns: {missing}; regenerate the evaluation CSV")
     question_field = {
         "yo_base": "question_yor_num_words", "yo_cot": "question_yor_num_words",
         "yo_en_cot": "question_yor_num_words", "en_base": "question_en",
         "en_cot": "question_en", "yo_backtranslated": "question_en_backtranslated",
     }[condition]
+    expected = {f"{level}-en-{i}": level for level in SPLITS for i in range(125)}
+    for row in rows:
+        if expected.get(row["id"]) != row["split"] or not (row["answer"] or "").strip():
+            sys.exit(f"Invalid benchmark ID, level or reference: {row['id']}")
     if any(question_field not in row for row in rows):
-        sys.exit(f"{DATASET_PATH} needs `{question_field}` for condition `{condition}`")
+        sys.exit(f"{dataset} needs `{question_field}` for condition `{condition}`")
     for row in rows:
         if not (row.get(question_field) or "").strip():
             sys.exit(f"{row.get('id')}: empty `{question_field}` for `{condition}`")
@@ -119,6 +134,8 @@ def load_questions(condition: str, limit: int | None = None) -> list[dict]:
             other = lookup.get(row["id"])
             if not other or not other.get("question_yor", "").strip():
                 sys.exit(f"{row['id']}: missing original/mixed question")
+            if other["question"] != row["question_en"]:
+                sys.exit(f"English source mismatch for {row['id']}")
             if other["answer"].strip() != row["answer"].strip():
                 sys.exit(f"{row['id']}: paired answer mismatch")
             row["question_yor_num_words"] = other["question_yor"]
@@ -135,87 +152,6 @@ def load_questions(condition: str, limit: int | None = None) -> list[dict]:
         rows = selected
     return [{**row, "question_tgt": row[question_field], "question_field": ("question_yor" if DATA_VARIANT == "yor_num_mixed_v1" and condition.startswith("yo_") and condition != "yo_backtranslated" else question_field)}
             for row in rows]
-
-
-def build_prompt(q: dict, condition: str) -> str:
-    instructions = {
-        "yo_base": YOR_CLOSING,
-        "yo_cot": "Lo Yorùbá fún gbogbo àlàyé (àwọn àmì ìṣirò lè dúró bí wọ́n ṣe rí). Ṣàlàyé ní ìgbésẹ̀ kúkúrú mẹ́ta tàbí díẹ̀; má ṣe tún ìbéèrè sọ. Fi ìdáhùn ìkẹyìn sínú $\\boxed{}$.",
-        "yo_en_cot": "Use English for all explanation. Give at most three concise steps; do not restate the question. Put the final answer in $\\boxed{}$.",
-        "yo_backtranslated": EN_CLOSING,
-        "en_base": EN_CLOSING,
-        "en_cot": "Solve the problem step by step in English. Put the final answer in $\\boxed{}$.",
-    }
-    return f"{q['question_tgt']}\n\n{instructions[condition]}"
-
-
-# ── answer extraction + scoring ─────────────────────────────────
-def extract_boxed(text: str) -> str | None:
-    """Return the content of the last \\boxed{...}, with nested-brace support."""
-    if not text:
-        return None
-    idx = text.rfind("\\boxed")
-    if idx < 0:
-        return None
-    start = text.find("{", idx)
-    if start < 0:
-        return None
-    depth = 0
-    for i in range(start, len(text)):
-        ch = text[i]
-        if ch == "{" and not _escaped(text, i):
-            depth += 1
-        elif ch == "}" and not _escaped(text, i):
-            depth -= 1
-            if depth == 0:
-                return text[start + 1:i]
-    return None
-
-
-def _escaped(text: str, i: int) -> bool:
-    n = 0
-    j = i - 1
-    while j >= 0 and text[j] == "\\":
-        n += 1
-        j -= 1
-    return n % 2 == 1
-
-
-def normalize(text: str) -> str:
-    s = (text or "").strip().strip("$").strip()
-    s = re.sub(r"\\(left|right|displaystyle|textstyle|!|,|;|:| )", "", s)
-    s = s.replace("\\dfrac", "\\frac").replace("\\tfrac", "\\frac")
-    s = re.sub(r"\\(text|mathrm|mbox)\{([^{}]*)\}", "", s)
-    s = s.replace("{,}", "").replace("\\%", "%")
-    s = re.sub(r"\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}", r"\\frac{\1}{\2}", s)
-    s = re.sub(r"\\frac\s*([A-Za-z0-9])\s*([A-Za-z0-9])", r"\\frac{\1}{\2}", s)
-    s = re.sub(r"^[A-Za-z]+\s*=\s*", "", s)
-    if s.endswith("."):
-        s = s[:-1]
-    return re.sub(r"\s+", " ", s).strip()
-
-
-def to_number(text: str) -> float | None:
-    s = (text or "").strip().strip("$").strip()
-    m = re.fullmatch(r"\\frac\{(-?[\d.]+)\}\{(-?[\d.]+)\}", s)
-    if m:
-        denom = float(m.group(2))
-        return float(m.group(1)) / denom if denom else None
-    try:
-        return float(s.replace(",", "").replace(" ", ""))
-    except ValueError:
-        return None
-
-
-def is_correct(predicted: str | None, expected: str) -> bool:
-    if predicted is None:
-        return False
-    if normalize(predicted) == normalize(expected):
-        return True
-    a, b = to_number(predicted), to_number(expected)
-    if a is not None and b is not None:
-        return abs(a - b) <= 1e-6 * max(1.0, abs(b))
-    return False
 
 
 # ── backends ────────────────────────────────────────────────────
@@ -247,13 +183,10 @@ def call_openai_compatible(spec: str, prompt: str, effort: str | None,
         kwargs["extra_body"] = {"reasoning": {"max_tokens": reasoning_token_budget}}
     elif effort:
         kwargs["extra_body"] = {effort_key: {"effort": effort} if effort_key == "reasoning" else effort}
-    try:
-        resp = client.chat.completions.create(
-            max_completion_tokens=max_tokens, temperature=temperature, **kwargs)
-    except Exception as e:
-        if "temperature" not in str(e).lower():
-            raise
-        resp = client.chat.completions.create(max_completion_tokens=max_tokens, **kwargs)
+    if effort_key == "reasoning":
+        kwargs.setdefault("extra_body", {})["provider"] = {"require_parameters": True}
+    resp = client.chat.completions.create(
+        max_completion_tokens=max_tokens, temperature=temperature, **kwargs)
     choice = resp.choices[0]
     extra = getattr(choice.message, "model_extra", None) or {}
     reasoning = getattr(choice.message, "reasoning", None) or \
@@ -294,6 +227,10 @@ def _usage(resp) -> dict | None:
     for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
         if hasattr(u, key):
             out[key] = getattr(u, key)
+    details = getattr(u, "completion_tokens_details", None)
+    reasoning_tokens = getattr(details, "reasoning_tokens", None)
+    if reasoning_tokens is not None:
+        out["reasoning_tokens"] = reasoning_tokens
     return out or None
 
 
@@ -414,21 +351,7 @@ def configure_openrouter_reasoning(models: list[tuple[str, dict]], budget: int) 
 
 
 def load_done(path: Path) -> set[str]:
-    done = set()
-    if not path.exists():
-        return done
-    with open(path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if rec.get("error") is None and rec.get("response"):
-                done.add(rec["id"])
-    return done
+    return {r["id"] for r in load_records(path) if not r.get("error")}
 
 
 def run_one(key: str, entry: dict, q: dict, args) -> dict:
@@ -441,6 +364,8 @@ def run_one(key: str, entry: dict, q: dict, args) -> dict:
     try:
         out = with_retries(lambda: call_model(entry, prompt, args.max_tokens, args.temperature),
                            args.retries, args.retry_delay)
+        if out.get("finish_reason") in {"error", "cancelled", "abort"}:
+            raise RuntimeError(f"Provider terminated generation: {out['finish_reason']}")
         extracted = extract_boxed(out["content"])
         return {
             "id": q["id"], "split": q["split"], "language": language,
@@ -453,12 +378,14 @@ def run_one(key: str, entry: dict, q: dict, args) -> dict:
             "reasoning_token_budget": entry.get("reasoning_token_budget"),
             "reasoning_budget_mode": entry.get("reasoning_budget_mode"),
             "condition": args.condition, "prompt_version": PROMPT_VERSION,
+            "scorer_version": SCORER_VERSION, "sample_limit": args.limit,
             "temperature": args.temperature, "reasoning_effort": entry.get("effort"),
             "data_variant": DATA_VARIANT,
             "dataset_sha256": DATASET_SHA256, "question_field": q.get("question_field"),
             "prompt": prompt, "response": out["content"], "reasoning": out["reasoning"],
             "expected_answer": q["answer"], "extracted": extracted,
             "correct": is_correct(extracted, q["answer"]),
+            "truncated": out.get("finish_reason") == "length",
             "finish_reason": out.get("finish_reason"), "usage": out.get("usage"),
             "max_tokens": args.max_tokens,
             "latency_s": round(time.time() - t0, 2), "error": None,
@@ -470,15 +397,17 @@ def run_one(key: str, entry: dict, q: dict, args) -> dict:
             "requested_response_language": requested_response_language,
             "model_key": key, "backend": entry["backend"], "model": entry["model"],
             "max_tokens": args.max_tokens,
+            "local_artifact": entry.get("artifact"), "thinking_mode": entry.get("thinking"),
             "thinking_token_budget": entry.get("thinking_token_budget"),
             "reasoning_token_budget": entry.get("reasoning_token_budget"),
             "reasoning_budget_mode": entry.get("reasoning_budget_mode"),
             "condition": args.condition, "prompt_version": PROMPT_VERSION,
+            "scorer_version": SCORER_VERSION, "sample_limit": args.limit,
             "temperature": args.temperature, "reasoning_effort": entry.get("effort"),
             "data_variant": DATA_VARIANT,
             "dataset_sha256": DATASET_SHA256, "question_field": q.get("question_field"),
             "prompt": prompt, "response": None, "reasoning": None,
-            "expected_answer": q["answer"], "extracted": None, "correct": False,
+            "expected_answer": q["answer"], "extracted": None, "correct": None, "truncated": False,
             "finish_reason": None, "usage": None,
             "latency_s": round(time.time() - t0, 2),
             "error": f"{type(e).__name__}: {e}",
@@ -489,38 +418,53 @@ def run_one(key: str, entry: dict, q: dict, args) -> dict:
 def rec_status(rec: dict) -> str:
     if rec.get("error"):
         return "ERROR"
+    if rec.get("finish_reason") == "length":
+        return "truncated" if rec.get("extracted") is not None else "truncated no-box"
     if rec.get("correct"):
         return "OK"
     return "no-box" if rec.get("extracted") is None else "wrong"
 
 
+def validate_inputs(records, questions, key, entry, args):
+    expected = {q["id"]: q for q in questions}
+    for r in records:
+        q = expected.get(r["id"])
+        if not q or any(r.get(k) != value for k, value in {
+            "model_key": key, "model": entry["model"], "backend": entry["backend"],
+            "condition": args.condition, "prompt_version": PROMPT_VERSION,
+            "data_variant": DATA_VARIANT, "dataset_sha256": DATASET_SHA256,
+            "prompt": build_prompt(q, args.condition), "split": q["split"],
+            "expected_answer": q["answer"], "question_field": q["question_field"],
+        }.items()):
+            raise SystemExit(f"{key}/{r['id']}: saved record differs from requested benchmark or model")
+
+
 def run_model(key: str, entry: dict, questions: list[dict], args) -> Path:
     path = RESULTS_ROOT / DATA_VARIANT / DATASET_SHA256[:12] / args.run_tag / args.condition / f"{key}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        with path.open(encoding="utf-8") as handle:
-            for number, line in enumerate(handle, 1):
-                if line.strip():
-                    try:
-                        json.loads(line)
-                    except json.JSONDecodeError:
-                        raise SystemExit(f"Malformed saved JSONL at {path}:{number}; repair before resuming")
-        for previous in load_records(path):
-            if any(previous.get(field) != value for field, value in {
-                "local_artifact": entry.get("artifact"), "thinking_mode": entry.get("thinking"),
-                "thinking_token_budget": entry.get("thinking_token_budget"),
-                "reasoning_token_budget": entry.get("reasoning_token_budget"),
-                "reasoning_budget_mode": entry.get("reasoning_budget_mode"),
-                "prompt_version": PROMPT_VERSION,
-                "max_tokens": args.max_tokens, "temperature": args.temperature,
-                "reasoning_effort": entry.get("effort"),
-            }.items()):
-                raise SystemExit("Run settings differ from saved results; use a new --run-tag")
-    done = load_done(path)
+    prior = load_records(path)
+    validate_inputs(prior, questions, key, entry, args)
+    for previous in prior:
+        if any(previous.get(field) != value for field, value in {
+            "local_artifact": entry.get("artifact"), "thinking_mode": entry.get("thinking"),
+            "thinking_token_budget": entry.get("thinking_token_budget"),
+            "reasoning_token_budget": entry.get("reasoning_token_budget"),
+            "reasoning_budget_mode": entry.get("reasoning_budget_mode"),
+            "max_tokens": args.max_tokens, "temperature": args.temperature,
+            "reasoning_effort": entry.get("effort"),
+            "scorer_version": SCORER_VERSION, "sample_limit": args.limit,
+        }.items()):
+            raise SystemExit("Run settings differ from saved results; use a new --run-tag")
+    done = {r["id"] for r in prior if not r.get("error")}
     todo = [q for q in questions if q["id"] not in done]
     print(f"\n[{key}] {entry['backend']}:{entry['model']}  "
           f"{len(done)} done, {len(todo)} to run, concurrency={args.concurrency}", flush=True)
 
+    if todo and path.exists() and path.stat().st_size:
+        with path.open("rb") as saved:
+            saved.seek(-1, 2)
+            if saved.read(1) != b"\n":
+                sys.exit(f"{path}: missing final newline. Inspect before appending.")
     with open(path, "a", encoding="utf-8") as f:
         if args.concurrency <= 1:
             for i, q in enumerate(todo, 1):
@@ -555,30 +499,6 @@ def run_model(key: str, entry: dict, questions: list[dict], args) -> Path:
 
 
 # ── scoring + report ────────────────────────────────────────────
-def load_records(path: Path) -> list[dict]:
-    records = {}
-    if not path.exists():
-        return []
-    with open(path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            records[rec["id"]] = rec
-    return list(records.values())
-
-
-def rescore(records: list[dict]) -> list[dict]:
-    for rec in records:
-        if not rec.get("error"):
-            rec["correct"] = is_correct(rec.get("extracted"), rec["expected_answer"])
-    return records
-
-
 def summarize(key: str, records: list[dict]) -> dict:
     stats = {"model_key": key, "n": len(records), "errors": 0, "no_boxed": 0,
              "valid_responses": 0, "scored_answers": 0, "truncated": 0,
@@ -593,6 +513,8 @@ def summarize(key: str, records: list[dict]) -> dict:
         stats["per_level"][split] = {
             "n": len(rows), "errors": len(rows) - len(valid), "valid_responses": len(valid),
             "scored_answers": len(scored), "correct": n_ok,
+            "no_boxed": len(valid) - len(scored),
+            "truncated": sum(r.get("finish_reason") == "length" for r in valid),
             "acc": round(100 * n_ok / len(valid), 1) if valid else None,
             "accuracy_scored_pct": round(100 * level_correct / len(scored), 1) if scored else None,
             "answer_coverage_pct": round(100 * len(scored) / len(valid), 1) if valid else None,
@@ -606,11 +528,10 @@ def summarize(key: str, records: list[dict]) -> dict:
     stats["accuracy_scored_pct"] = round(100 * sum(1 for r in records if not r.get("error") and r.get("extracted") is not None and r.get("correct")) / stats["scored_answers"], 1) if stats["scored_answers"] else None
     if stats["valid_responses"]:
         stats["overall_acc"] = round(100 * sum(1 for r in records if not r.get("error") and r.get("correct")) / stats["valid_responses"], 1)
-        dw = 0.0
-        for split in SPLITS:
-            pl = stats["per_level"][split]
-            dw += SPLIT_WEIGHTS[split] * (pl["acc"] or 0.0)
-        stats["dw_acc"] = round(dw / 15, 1)
+        if all(level["valid_responses"] for level in stats["per_level"].values()):
+            stats["dw_acc"] = round(sum(
+                SPLIT_WEIGHTS[k] * 100 * v["correct"] / v["valid_responses"]
+                for k, v in stats["per_level"].items()) / 15, 1)
     return stats
 
 
@@ -622,7 +543,7 @@ def print_report(summaries: list[dict], max_tokens: int, temperature: float,
           f"reasoning_effort={reasoning_effort or 'provider-default'}  "
           f"thinking_token_budget={thinking_token_budget if thinking_token_budget is not None else 'none'}")
     print(f"{'=' * 92}")
-    header = f"{'model':22s} {'low':>6s} {'medium':>7s} {'high':>6s} {'top':>6s} {'DW-ACC':>7s} {'n':>5s} {'err':>4s} {'no-box':>7s}"
+    header = f"{'model':22s} {'low':>6s} {'medium':>7s} {'high':>6s} {'top':>6s} {'DW-ACC':>7s} {'n':>5s} {'err':>4s} {'no-box':>7s} {'trunc':>6s}"
     print(header)
     print("-" * len(header))
     for s in summaries:
@@ -630,15 +551,16 @@ def print_report(summaries: list[dict], max_tokens: int, temperature: float,
         fmt = lambda x: "—" if x is None else f"{x:.1f}"
         print(f"{s['model_key']:22s} {fmt(pl['low']['acc']):>6s} {fmt(pl['medium']['acc']):>7s} "
               f"{fmt(pl['high']['acc']):>6s} {fmt(pl['top']['acc']):>6s} "
-              f"{fmt(s['dw_acc']):>7s} {s['n']:>5d} {s['errors']:>4d} {s['no_boxed']:>7d}")
+              f"{fmt(s['dw_acc']):>7s} {s['n']:>5d} {s['errors']:>4d} {s['no_boxed']:>7d} {s['truncated']:>6d}")
 
 
 def main():
     ap = argparse.ArgumentParser(description="Zero-shot Yorùbá PolyMath evaluation (PluraMath-aligned conditions)")
-    ap.add_argument("--model", action="append", dest="models", default=[],
+    targets = ap.add_mutually_exclusive_group(required=True)
+    targets.add_argument("--model", action="append", dest="models", default=[],
                     help="Registered model key or openrouter:model (repeatable)")
     ap.add_argument("--variant", choices=("words", "mixed", "both"), default="words")
-    ap.add_argument("--group", default="all", choices=list(GROUPS), help="Model group to run")
+    targets.add_argument("--group", choices=list(GROUPS), help="Model group to run")
     ap.add_argument("--local-base-url", default="http://127.0.0.1:8000/v1")
     ap.add_argument("--local-artifact", help="Exact checkpoint revision and precision/quantization for local runs")
     ap.add_argument("--local-thinking", choices=("default", "on", "off"), default="default")
@@ -655,7 +577,7 @@ def main():
     ap.add_argument("--concurrency", type=int, default=1,
                     help="Parallel requests per model (OpenRouter handles many)")
     ap.add_argument("--max-tokens", type=int, default=MAX_TOKENS,
-                    help="Shared maximum completion tokens (default: 8192)")
+                    help="Shared maximum completion tokens (default: 5000)")
     ap.add_argument("--temperature", type=float, default=DEFAULT_TEMPERATURE,
                     help=f"Sampling temperature (default: {DEFAULT_TEMPERATURE})")
     ap.add_argument("--reasoning-effort", choices=REASONING_EFFORTS, default="none",
@@ -665,49 +587,38 @@ def main():
     ap.add_argument("--score-only", action="store_true", help="Rescore results, no API calls")
     ap.add_argument("--dry-run", action="store_true", help="Show plan without calling APIs")
     args = ap.parse_args()
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", args.run_tag):
+    if args.run_tag in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9._-]+", args.run_tag):
         ap.error("--run-tag may contain only letters, numbers, period, underscore, and hyphen")
 
     global DATA_VARIANT, DATASET_SHA256
-    if args.variant == "mixed":
-        DATA_VARIANT = "yor_num_mixed_v1"
-        DATASET_SHA256 = hashlib.sha256(DATASET_PATH.read_bytes() +
-            (TRANSLATED_DIR / "yor_all_new.csv").read_bytes()).hexdigest()
-    if args.limit is not None and args.limit <= 0:
-        ap.error("--limit must be positive; omit it for all 500 questions")
+    if args.limit is not None and not 1 <= args.limit <= 125:
+        ap.error("--limit must be 1-125 per level; omit for all 500")
+    if (args.retries < 0 or args.retry_delay < 0 or not math.isfinite(args.temperature)
+            or args.temperature < 0):
+        ap.error("Invalid retry or sampling settings")
+    if args.condition in {"en_base", "en_cot", "yo_backtranslated"} and args.variant != "words":
+        ap.error("This reference has only one input per ID. Use --variant words.")
     if (args.max_tokens <= 0 or args.concurrency <= 0 or args.sleep < 0
             or args.thinking_token_budget < 0 or args.reasoning_token_budget < 0):
         ap.error("Token caps/concurrency must be positive, reasoning budgets nonnegative and sleep nonnegative")
     if ((args.thinking_token_budget and args.thinking_token_budget >= args.max_tokens)
             or (args.reasoning_token_budget and args.reasoning_token_budget >= args.max_tokens)):
         ap.error("A reasoning-token budget must be smaller than --max-tokens to leave room for the final answer")
-    if args.variant == "both":
-        # Validate both sources before spending on either variant.
-        load_questions(args.condition, limit=args.limit)
-        DATA_VARIANT = "yor_num_mixed_v1"
-        load_questions(args.condition, limit=args.limit)
-        DATA_VARIANT = "yor_num_words_v1"
-        for variant in ("words", "mixed"):
-            child_args = [a for a in sys.argv[1:]]
-            for i, arg in enumerate(child_args):
-                if arg == "--variant": child_args[i + 1] = variant
-                elif arg.startswith("--variant="): child_args[i] = "--variant=" + variant
-            subprocess.run([sys.executable, str(Path(__file__).resolve()), *child_args], check=True)
-        if not args.dry_run:
-            from eval_reports import export_paired
-            export_paired(RESULTS_ROOT, args.run_tag, args.condition)
-        return
     models = resolve_models(args.models, args.group)
     has_openrouter = any(entry["backend"] == "openrouter" for _, entry in models)
+    if args.thinking_token_budget and (args.local_thinking == "off"
+                                       or not any(e["backend"] == "local" for _, e in models)):
+        ap.error("A local thinking budget requires a local model with thinking available")
     if args.reasoning_token_budget > 0 and not has_openrouter:
         ap.error("--reasoning-token-budget applies to OpenRouter models; use --thinking-token-budget for supported local vLLM models")
     if args.reasoning_token_budget > 0 and args.reasoning_effort != "none" and has_openrouter:
         ap.error("Use either --reasoning-token-budget or --reasoning-effort for OpenRouter, not both")
     effort = None if args.reasoning_effort == "none" else args.reasoning_effort
     models = [(key, {**entry, "effort": effort}) for key, entry in models]
-    models = configure_openrouter_reasoning(models, args.reasoning_token_budget)
+    if len(set(key for key, _ in models)) != len(models):
+        ap.error("Duplicate model output names")
     if any(entry["backend"] == "local" for _, entry in models):
-        if not args.local_artifact:
+        if not args.local_artifact and not args.score_only:
             ap.error("Local runs require --local-artifact with checkpoint revision and precision")
         if args.run_tag == "main":
             ap.error("Use a distinct --run-tag for local model/precision/thinking settings")
@@ -716,7 +627,40 @@ def main():
                           "thinking_token_budget": (args.thinking_token_budget
                               if args.thinking_token_budget > 0 and args.local_thinking != "off" else None)})
                   for key, entry in models]
-    questions = load_questions(args.condition, limit=args.limit)
+    variants = ["yor_num_words_v1", "yor_num_mixed_v1"]
+    if args.variant != "both":
+        variants = [variants[int(args.variant == "mixed")]]
+    # Validate every input before spending GPU time or issuing API calls.
+    prepared = {}
+    for variant in variants:
+        DATA_VARIANT = variant
+        questions = load_questions(args.condition, limit=args.limit)
+        digest = hashlib.sha256(dataset_for(args.condition).read_bytes())
+        if variant == "yor_num_mixed_v1":
+            digest.update((TRANSLATED_DIR / "yor_all_new.csv").read_bytes())
+        prepared[variant] = (questions, digest.hexdigest())
+    if not args.score_only and not args.dry_run:
+        if has_openrouter and not os.getenv("OPENROUTER_API_KEY"):
+            sys.exit("OPENROUTER_API_KEY is not set. Add it to .env before sending model requests.")
+        models = configure_openrouter_reasoning(models, args.reasoning_token_budget)
+    paired = {}
+    for DATA_VARIANT, (questions, DATASET_SHA256) in prepared.items():
+        paired[DATA_VARIANT] = evaluate_variant(args, models, questions)
+    if args.dry_run:
+        return
+    if len(paired) == 2:
+        from eval_reports import export_paired
+        folder = RESULTS_ROOT / "paired_reports" / args.run_tag / args.condition
+        export_paired(report_dir(folder, args), *paired.values())
+    if any(r.get("error") for records in paired.values() for r in records):
+        sys.exit("Reports saved with request errors. Inspect and resume failed requests.")
+
+
+def report_dir(folder, args):
+    return folder / ("rescore-" + SCORER_VERSION) if args.score_only else folder
+
+
+def evaluate_variant(args, models, questions):
     print(f"Loaded {len(questions)} questions ({len(set(q['id'] for q in questions))} unique), "
           f"{len(models)} model(s), condition={args.condition}, variant={DATA_VARIANT}, "
           f"dataset_sha256={DATASET_SHA256[:12]}")
@@ -732,8 +676,6 @@ def main():
     if not args.dry_run:
         import openpyxl  # Fail before requests if Excel export dependencies are missing.
     if not args.score_only:
-        if any(entry["backend"] == "openrouter" for _, entry in models) and not os.getenv("OPENROUTER_API_KEY"):
-            sys.exit("OPENROUTER_API_KEY is not set; add it to .env before sending model requests")
         for key, entry in models:
             run_model(key, entry, questions, args)
 
@@ -742,35 +684,51 @@ def main():
     for key, entry in models:
         result_path = RESULTS_ROOT / DATA_VARIANT / DATASET_SHA256[:12] / args.run_tag / args.condition / f"{key}.jsonl"
         records = rescore(load_records(result_path))
-        records = [r for r in records if r["id"] in {q["id"] for q in questions}]
+        validate_inputs(records, questions, key, entry, args)
+        if len(records) != len(questions):
+            sys.exit(f"{key}: {len(records)}/{len(questions)} saved IDs. Resume before reporting.")
         all_records.extend(records)
         if records:
             summaries.append(summarize(key, records))
     if not summaries:
         sys.exit("No results found. Run without --score-only first.")
 
-    effective_thinking_budget = next((entry.get("thinking_token_budget") for _, entry in models
-                                      if entry["backend"] == "local"), None)
-    reasoning_budgets = {key: {"tokens": entry.get("reasoning_token_budget"),
-                               "mode": entry.get("reasoning_budget_mode")}
-                         for key, entry in models if entry["backend"] == "openrouter"}
-    results = {"meta": {"temperature": args.temperature, "max_completion_tokens": args.max_tokens,
+    # Offline reports describe the saved run, never the rescoring CLI defaults.
+    settings = {r["model_key"]: {k: r.get(k) for k in (
+        "model", "backend", "local_artifact", "temperature", "max_tokens", "thinking_mode",
+        "thinking_token_budget", "reasoning_effort", "reasoning_token_budget", "reasoning_budget_mode")}
+        for r in all_records}
+
+    def shared(key):
+        values = {cfg[key] for cfg in settings.values()}
+        return next(iter(values)) if len(values) == 1 else "mixed"
+
+    temperature, max_tokens = shared("temperature"), shared("max_tokens")
+    effort, thinking = shared("reasoning_effort"), shared("thinking_token_budget")
+    reasoning_budgets = {key: {"tokens": cfg["reasoning_token_budget"],
+                               "mode": cfg["reasoning_budget_mode"]}
+                         for key, cfg in settings.items() if cfg["backend"] == "openrouter"}
+    results = {"meta": {"temperature": temperature, "max_completion_tokens": max_tokens,
+                        "scorer_version": SCORER_VERSION, "model_settings": settings,
                         "reasoning_effort": effort,
                         "condition": args.condition, "run_tag": args.run_tag,
                         "prompt_version": PROMPT_VERSION,
-                        "thinking_token_budget": effective_thinking_budget,
+                        "thinking_token_budget": thinking,
                         "reasoning_token_budgets": reasoning_budgets,
                         "data_variant": DATA_VARIANT,
                         "dataset_sha256": DATASET_SHA256,
                         "generated": datetime.now().isoformat()},
                "models": summaries}
     out_path = RESULTS_ROOT / DATA_VARIANT / DATASET_SHA256[:12] / args.run_tag / args.condition / "summary.json"
+    out_path = report_dir(out_path.parent, args) / out_path.name
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2, ensure_ascii=False)
     from eval_reports import export_reports
     export_reports(out_path.parent, all_records, len(questions))
-    print_report(summaries, args.max_tokens, args.temperature, effort, effective_thinking_budget)
+    print_report(summaries, max_tokens, temperature, effort, thinking)
     print(f"\nSummary: {out_path}")
+    return all_records
 
 
 if __name__ == "__main__":

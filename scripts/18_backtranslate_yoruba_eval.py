@@ -3,8 +3,7 @@
 
 Uses Google Translate through deep-translator. The source master is never
 modified. LaTeX spans are masked before translation and restored verbatim.
-After translation, the evaluation CSV's SHA-256 changes and therefore gets a
-separate results directory in script 13.
+Write a separate backtranslated snapshot so the original benchmark hash stays fixed.
 """
 
 import csv
@@ -21,6 +20,7 @@ from deep_translator import GoogleTranslator
 ROOT = Path(__file__).resolve().parent.parent
 CSV_PATH = ROOT / "translated" / "yor_all_eval_v1.csv"
 CACHE_PATH = ROOT / "translated" / "yor_all_eval_v1_backtranslation_cache.jsonl"
+OUTPUT_PATH = CSV_PATH.with_name("yor_all_eval_v1_backtranslated.csv")
 REPORT_PATH = ROOT / "translated" / "yor_all_eval_v1_backtranslation_report.json"
 MATH_PATTERNS = [
     re.compile(r"\$\$(.+?)\$\$", re.DOTALL),
@@ -135,21 +135,21 @@ def main() -> None:
         row["question_en_backtranslated"] = translations[row["id"]]
     if "question_en_backtranslated" not in fields:
         fields.append("question_en_backtranslated")
-    temp_path = CSV_PATH.with_suffix(".tmp")
+    temp_path = OUTPUT_PATH.with_suffix(".tmp")
     with temp_path.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
-    temp_path.replace(CSV_PATH)
+    temp_path.replace(OUTPUT_PATH)
 
     report = {
-        "dataset": str(CSV_PATH.relative_to(ROOT)),
+        "dataset": str(OUTPUT_PATH.relative_to(ROOT)),
         "translator": "Google Translate via deep-translator",
         "translated_at_utc": datetime.now(timezone.utc).isoformat(),
         "row_count": len(rows),
         "input_evaluation_csv_sha256": input_csv_sha256,
         "translation_cache_sha256": hashlib.sha256(CACHE_PATH.read_bytes()).hexdigest(),
-        "evaluation_csv_sha256": hashlib.sha256(CSV_PATH.read_bytes()).hexdigest(),
+        "evaluation_csv_sha256": hashlib.sha256(OUTPUT_PATH.read_bytes()).hexdigest(),
         "latex_protected": True,
         "source_master_modified": False,
         "review_status": "machine-generated; Yorùbá-speaker review pending",

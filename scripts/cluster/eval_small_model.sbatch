@@ -28,16 +28,22 @@ case "$MODEL_ID" in
     ;;
   *) echo 'This launcher supports Qwen3-4B/8B and AfriqueQwen3.5-9B-50Langs-Instruct-v1; other architectures need their own serving profile.' >&2; exit 1 ;;
 esac
-[[ "$RUN_TAG" =~ ^[A-Za-z0-9._-]+$ ]] || { echo 'Invalid run tag'; exit 1; }
-[[ "$LIMIT" =~ ^[0-9]+$ ]] || { echo 'Limit must be >=0'; exit 1; }
+[[ "$RUN_TAG" =~ ^[A-Za-z0-9._-]+$ && "$RUN_TAG" != "." && "$RUN_TAG" != ".." ]] || { echo 'Invalid run tag'; exit 1; }
+[[ "$LIMIT" =~ ^(0|[1-9][0-9]{0,2})$ ]] || { echo 'Limit must be >=0'; exit 1; }
 (( LIMIT == 0 || LIMIT <= 125 )) || { echo 'Limit per difficulty must be 0 or at most 125'; exit 1; }
 case "$THINKING_MODE" in on|off|default) ;; *) echo 'THINKING_MODE must be on, off, or default'; exit 1;; esac
-[[ "$THINKING_TOKEN_BUDGET" =~ ^[0-9]+$ ]] || { echo 'THINKING_TOKEN_BUDGET must be >=0'; exit 1; }
+[[ "$THINKING_TOKEN_BUDGET" =~ ^(0|[1-9][0-9]{0,3})$ ]] && (( THINKING_TOKEN_BUDGET < 5000 )) || { echo 'Thinking budget must be 0-4999'; exit 1; }
+if [[ "$THINKING_MODE" == off ]]; then THINKING_TOKEN_BUDGET=0; fi
 for condition in "${CONDITIONS[@]}"; do
   case "$condition" in yo_base|yo_cot|yo_en_cot|yo_backtranslated|en_base|en_cot) ;;
     *) echo "Unknown condition: $condition"; exit 1;; esac
 done
 mkdir -p logs
+# Avoid other users' vLLM lock files on shared nodes.
+export TMPDIR
+TMPDIR=$(mktemp -d "/tmp/yor-eval-${SLURM_JOB_ID}.XXXXXXXX")
+exec 9>"logs/${RUN_TAG}.lock"
+flock -n 9 || { echo "Another job is using run tag $RUN_TAG" >&2; exit 1; }
 nvidia-smi
 # Reuse the pinned revision if the same run is resumed after an allocation ends.
 REV_FILE="logs/${RUN_TAG}-revision.txt"
@@ -45,14 +51,22 @@ if [[ ! -s "$REV_FILE" ]]; then
   .venv/bin/python -c 'import sys; from huggingface_hub import model_info; print(model_info(sys.argv[1]).sha)' "$MODEL_ID" > "$REV_FILE"
 fi
 MODEL_REV=$(cat "$REV_FILE")
-.venv/bin/python -m pip freeze > "logs/${RUN_TAG}-environment.txt"
+[[ "$MODEL_REV" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid pinned checkpoint revision"; exit 1; }
+echo "Model $MODEL_ID@$MODEL_REV BF16, thinking=$THINKING_MODE, job=$SLURM_JOB_ID"
+git rev-parse HEAD
+.venv/bin/python -m pip freeze > "logs/${RUN_TAG}-environment-${SLURM_JOB_ID}.txt"
 PORT=$(.venv/bin/python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 .venv/bin/vllm serve "$MODEL_ID" --revision "$MODEL_REV" \
   --served-model-name "${MODEL_ID##*/}" --host 127.0.0.1 --port "$PORT" \
   --dtype bfloat16 --gpu-memory-utilization 0.85 "${SERVING_ARGS[@]}" \
   > "logs/${RUN_TAG}-server-${SLURM_JOB_ID}.log" 2>&1 &
 SERVER_PID=$!
-trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+cleanup() {
+  kill "$SERVER_PID" 2>/dev/null || true
+  wait "$SERVER_PID" 2>/dev/null || true
+  rmdir "$TMPDIR" 2>/dev/null || true
+}
+trap cleanup EXIT
 ready=0
 for ((attempt=0; attempt<180; attempt++)); do
   kill -0 "$SERVER_PID" 2>/dev/null || { echo 'Model server exited; inspect server log'; exit 1; }
@@ -63,10 +77,12 @@ done
 LIMIT_ARGS=()
 if (( LIMIT > 0 )); then LIMIT_ARGS=(--limit "$LIMIT"); fi
 for condition in "${CONDITIONS[@]}"; do
+  VARIANT=both
+  case "$condition" in en_base|en_cot|yo_backtranslated) VARIANT=words ;; esac
   .venv/bin/python scripts/13_evaluate_zeroshot.py \
     --model "local:${MODEL_ID##*/}" --local-base-url "http://127.0.0.1:$PORT/v1" \
     --local-artifact "$MODEL_ID@$MODEL_REV BF16" --local-thinking "$THINKING_MODE" \
-    --variant both --condition "$condition" --run-tag "$RUN_TAG" \
+    --variant "$VARIANT" --condition "$condition" --run-tag "$RUN_TAG" \
     --temperature 0.1 --max-tokens 5000 --thinking-token-budget "$THINKING_TOKEN_BUDGET" \
     --concurrency 4 --sleep 0 \
     "${LIMIT_ARGS[@]}"

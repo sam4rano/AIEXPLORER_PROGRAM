@@ -4,6 +4,7 @@ import json
 import re
 from collections import defaultdict
 from pathlib import Path
+from math_protocol import SETTINGS, SCORER_VERSION
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
@@ -63,7 +64,7 @@ def export_reports(folder, records, expected):
         groups[(r['model_key'], r['data_variant'], r['condition'])].append(r)
     summary, levels = [], []
     for (model, variant, condition), rows in groups.items():
-        base = dict(model=model, variant=variant, condition=condition)
+        base = dict(model=model, variant=variant, condition=condition, scorer=SCORER_VERSION)
         per_level = []
         for level in LEVELS:
             subset = [r for r in rows if r['split'] == level]
@@ -73,7 +74,8 @@ def export_reports(folder, records, expected):
             acc = 100 * correct / len(valid) if valid else None
             per_level.append(acc)
             levels.append(dict(base, level=level, attempted=len(subset), valid_responses=len(valid),
-                scored_answers=len(scored), api_errors=len(subset)-len(valid), accuracy_pct=acc,
+                scored_answers=len(scored), no_box=len(valid)-len(scored),
+                truncated=sum(r.get("truncated", False) for r in valid), api_errors=len(subset)-len(valid), accuracy_pct=acc,
                 accuracy_scored_pct=100*sum(bool(r.get('correct')) for r in scored)/len(scored) if scored else None,
                 answer_coverage_pct=100*len(scored)/len(valid) if valid else None))
         valid = [r for r in rows if not r.get('error')]
@@ -95,48 +97,51 @@ def export_reports(folder, records, expected):
              dict(note='accuracy_pct excludes API errors but counts valid responses without a boxed answer as incorrect. accuracy_scored_pct uses only responses with an extracted boxed answer; answer_coverage_pct reports the share with a boxed answer.'),
              dict(note='Latency total sums request durations and is not concurrent wall-clock runtime.'),
              dict(note='Excel cells over 32,767 characters are clipped. CSV and raw JSONL retain full text. Formula-like text is escaped for spreadsheet safety.'),
-             dict(note='Exact-match scoring follows the evaluator; mathematical equivalence, requested-language compliance and reasoning quality are not independently graded.')]
+             dict(note='The scorer compares the final box using normalized text and scalar numbers. Length finishes count even when a box was extracted. Review reasoning, language and symbolic equivalence separately.')]
     workbook(folder, [('Summary',summary,list(summary[0]) if summary else ['model']),
                        ('By_level',levels,list(levels[0]) if levels else ['level']),
                        ('Predictions',records,columns),('Notes',notes,['note'])])
     print(f'Reports: {folder / "evaluation.xlsx"} and CSV tables', flush=True)
 
 
-def export_paired(root, tag, condition):
-    variants = {}
-    for variant in ('yor_num_words_v1','yor_num_mixed_v1'):
-        paths = list(Path(root).glob(f'{variant}/*/{tag}/{condition}/summary.json'))
-        if len(paths) != 1:
-            raise ValueError(f'Expected one dataset snapshot for {variant}/{tag}/{condition}; found {len(paths)}')
-        rows = {}
-        for p in paths[0].parent.glob('*.jsonl'):
-            for line in p.open(encoding='utf-8'):
-                if line.strip():
-                    r = json.loads(line)
-                    rows[(r['model_key'], r['id'])] = r
-        variants[variant] = rows
-    words, mixed = variants.values()
+def export_paired(folder, words_records, mixed_records):
+    """Compare only the current invocation's validated, rescored records."""
+    words, mixed = ({(r["model_key"], r["id"]): r for r in records}
+                    for records in (words_records, mixed_records))
+    if words.keys() != mixed.keys():
+        raise ValueError("Model and item IDs differ across variants")
     paired = []
-    for key in sorted(words.keys() | mixed.keys()):
-        a,b = words.get(key), mixed.get(key)
-        if a and b and (a['expected_answer'] != b['expected_answer'] or a['split'] != b['split']):
-            raise ValueError(f'Paired label/level mismatch: {key}')
-        paired.append(dict(model=key[0], id=key[1], level=(a or b)['split'],
-            words_correct=a.get('correct') if a else None, mixed_correct=b.get('correct') if b else None,
-            words_answer=a.get('extracted') if a else None, mixed_answer=b.get('extracted') if b else None,
-            words_error=a.get('error') if a else 'missing', mixed_error=b.get('error') if b else 'missing'))
-    folder = Path(root)/'paired_reports'/tag/condition
+    for key in sorted(words):
+        a, b = words[key], mixed[key]
+        if any(a.get(k) != b.get(k) for k in SETTINGS + ("expected_answer", "split", "sample_limit")):
+            raise ValueError(f"Paired settings, label or level mismatch: {key}")
+        paired.append(dict(model=key[0], id=key[1], level=a["split"],
+            prompt_group="identical" if a["prompt"] == b["prompt"] else "changed",
+            words_correct=a["correct"], mixed_correct=b["correct"],
+            words_answer=a["extracted"], mixed_answer=b["extracted"],
+            words_truncated=a["truncated"], mixed_truncated=b["truncated"],
+            words_error=a.get("error"), mixed_error=b.get("error")))
     folder.mkdir(parents=True, exist_ok=True)
     aggregates = []
-    for model in sorted({r['model'] for r in paired}):
-        subset = [r for r in paired if r['model'] == model]
-        complete = [r for r in subset if r['words_correct'] is not None and r['mixed_correct'] is not None]
-        aggregates.append(dict(model=model, paired_questions=len(complete),
-            unpaired_questions=len(subset)-len(complete),
-            both_correct=sum(bool(r['words_correct']) and bool(r['mixed_correct']) for r in complete),
-            words_only_correct=sum(bool(r['words_correct']) and not r['mixed_correct'] for r in complete),
-            mixed_only_correct=sum(bool(r['mixed_correct']) and not r['words_correct'] for r in complete),
-            both_incorrect=sum(not r['words_correct'] and not r['mixed_correct'] for r in complete)))
-    workbook(folder,[('Paired_summary', aggregates, list(aggregates[0]) if aggregates else ['model']),
-                     ('Paired_comparison',paired,list(paired[0]) if paired else ['model'])])
+    for model in sorted({r["model"] for r in paired}):
+        for group in ("all", "changed", "identical"):
+            for level in ("all", *LEVELS):
+                subset = [r for r in paired if r["model"] == model
+                          and (group == "all" or r["prompt_group"] == group)
+                          and (level == "all" or r["level"] == level)]
+                complete = [r for r in subset if not r["words_error"] and not r["mixed_error"]]
+                n = len(complete)
+                words_ok = sum(r["words_correct"] for r in complete)
+                mixed_ok = sum(r["mixed_correct"] for r in complete)
+                both = sum(r["words_correct"] and r["mixed_correct"] for r in complete)
+                aggregates.append(dict(model=model, scorer=SCORER_VERSION, prompt_group=group,
+                    level=level, attempted_pairs=len(subset), paired_questions=n,
+                    pairs_with_request_error=len(subset)-n,
+                    words_accuracy_pct=100*words_ok/n if n else None,
+                    mixed_accuracy_pct=100*mixed_ok/n if n else None,
+                    mixed_minus_words_pp=100*(mixed_ok-words_ok)/n if n else None,
+                    both_correct=both, words_only_correct=words_ok-both,
+                    mixed_only_correct=mixed_ok-both, both_incorrect=n-words_ok-mixed_ok+both))
+    workbook(folder, [('Paired_summary', aggregates, list(aggregates[0])),
+                      ('Paired_comparison', paired, list(paired[0]))])
     print(f'Paired comparison: {folder / "evaluation.xlsx"}', flush=True)
