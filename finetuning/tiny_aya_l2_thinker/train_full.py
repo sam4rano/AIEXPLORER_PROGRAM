@@ -130,7 +130,11 @@ def main() -> None:
             "Má ṣe ṣàlàyé. Fi ìdáhùn ìkẹyìn nìkan sínú $\\boxed{}$."
         )}]
         response = row["target"]
-        assistant = {"role": "assistant", "thinking": "", "content": response}
+        # The Tiny Aya template omits the thinking markers when this field is
+        # falsey. Keep a whitespace-only, semantically empty trace so the
+        # completed example continues the open START_THINKING generation
+        # prefix, then teaches the model to close thinking and emit the answer.
+        assistant = {"role": "assistant", "thinking": " ", "content": response}
         template = tokenizer.apply_chat_template
         prefix = template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=True)
         full = template(messages + [assistant], tokenize=False, add_generation_prompt=False, enable_thinking=True)
