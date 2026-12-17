@@ -96,7 +96,7 @@ Have Yorùbá speakers assess a stratified subset for language compliance, numbe
 
 ## Models
 
-The [20-checkpoint roster](model_to_eval.md) covers 13 local candidates and seven OpenRouter models. See the [COMA runbook](docs/COMA_LOCAL_EVALUATION.md) for launch profiles and offline rescoring. [Tiny Aya SFT](finetuning/tiny_aya_l2_thinker/README.md) is a separate matched base-versus-adapter experiment.
+The [20-checkpoint roster](model_to_eval.md) covers 13 local candidates and seven OpenRouter models. See the [COMA runbook](docs/COMA_LOCAL_EVALUATION.md) for launch profiles and offline rescoring. [Tiny Aya SFT](finetuning/tiny_aya_l2_thinker/README.md) documents full-parameter fine-tuning on the preserved initial DeepMath split; the earlier QLoRA adapter experiment remains separate.
 
 ## Metrics and workbook
 

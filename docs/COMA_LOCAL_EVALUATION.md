@@ -172,7 +172,7 @@ Outputs are under:
 JSONL records retain prompts, final responses, reasoning, correctness, usage,
 finish reason, latency, artifact identity and thinking settings. The existing
 summary reports accuracy per difficulty, DW-ACC, errors and missing boxes.
-For the separate NF4 base and adapter comparison see the [training guide](../finetuning/tiny_aya_l2_thinker/README.md).
+For the separate Tiny Aya full-parameter training setup on the initial DeepMath split, see the [training guide](../finetuning/tiny_aya_l2_thinker/README.md). The historical NF4 QLoRA adapter run is documented there as a separate experiment.
 
 Choose additional models after checking GPU VRAM, checkpoint size, quantization
 and runtime support. One H100/H200 can handle more than the previously discussed

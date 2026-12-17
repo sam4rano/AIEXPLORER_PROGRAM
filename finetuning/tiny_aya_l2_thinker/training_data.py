@@ -5,7 +5,7 @@ import re
 import sys
 from pathlib import Path
 
-from prepare_data import DEFAULT_EVAL, DEFAULT_WORDS, ROOT, norm, sha256_file
+from prepare_data import DEFAULT_EVAL, DEFAULT_SOURCE, DEFAULT_WORDS, ROOT, norm, sha256_file
 
 sys.path.insert(0, str(ROOT / "scripts"))
 from math_protocol import PROMPT_VERSION, build_prompt, extract_boxed
@@ -61,6 +61,48 @@ def read_splits(directory):
             raise SystemExit(f"Unexpected split size: {path}")
         splits[split] = rows
     return splits
+
+
+def read_initial_splits(directory):
+    """Load and verify the original DeepMath v1 80/10/10 split without resplitting."""
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    expected = {"train": 80780, "validation": 10190, "test": 10025}
+    if (manifest.get("split_version") != "deepmath-v1"
+            or manifest.get("rows_by_split") != expected):
+        raise SystemExit(f"Expected the original DeepMath v1 split counts {expected}")
+    if (sha256_file(DEFAULT_SOURCE) != manifest.get("source_sha256")
+            or sha256_file(DEFAULT_EVAL) != manifest.get("evaluation_exclusion_sha256")):
+        raise SystemExit("Initial split source or benchmark exclusion hash changed. Restore the matching v1 inputs.")
+    splits, seen_ids, prompt_splits = {}, set(), {}
+    hashes = {}
+    for split, count in expected.items():
+        path = directory / f"{split}.jsonl"
+        rows = {}
+        digest = hashlib.sha256()
+        with path.open("rb") as raw:
+            for binary in raw:
+                digest.update(binary)
+                row = json.loads(binary)
+                key = row.get("id")
+                if (not key or key in rows or not norm(row.get("prompt", ""))
+                        or not extract_boxed(row.get("target", ""))):
+                    raise SystemExit(f"Invalid or duplicate initial-split row {key} in {path}")
+                if key in seen_ids:
+                    raise SystemExit(f"Repeated initial-split ID {key}")
+                seen_ids.add(key)
+                prompt_key = norm(row["prompt"])
+                if prompt_key in prompt_splits and prompt_splits[prompt_key] != split:
+                    raise SystemExit(f"Initial split has prompt leakage across splits at {key}")
+                prompt_splits[prompt_key] = split
+                rows[key] = row
+        if len(rows) != count:
+            raise SystemExit(f"{path} has {len(rows)} rows, expected {count}")
+        splits[split] = rows
+        hashes[split] = digest.hexdigest()
+        if hashes[split] != manifest.get("split_sha256", {}).get(split):
+            raise SystemExit(f"Initial split hash mismatch: {path}")
+    return splits, {"manifest_sha256": sha256_file(manifest_path), "split_sha256": hashes}
 
 
 def selection(args, splits):
