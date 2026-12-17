@@ -12,6 +12,11 @@ from math_protocol import PROMPT_VERSION, build_prompt, extract_boxed
 
 BASE_MODEL = "CohereLabs/tiny-aya-l2-thinker"
 CONTROL = re.compile(r"<\|[^|\n]+\|>")
+INITIAL_V1_SPLIT_SHA256 = {
+    "train": "54ee7b8750606add10da0a2e860d07c807a93a0d20b00c721eeeb325e433d9e1",
+    "validation": "e4c5a1ad18a69aa5920dc649203f2ced8b7c984dc2e5e5f9683ef858b1c6d7d7",
+    "test": "981f3610cac838350d04f903f9f15bb551ce27b5671ffb40f8c5cda1379c0ab5",
+}
 
 
 def prompt_for(question, language):
@@ -68,8 +73,7 @@ def read_initial_splits(directory):
     manifest_path = directory / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     expected = {"train": 80780, "validation": 10190, "test": 10025}
-    if (manifest.get("split_version") != "deepmath-v1"
-            or manifest.get("rows_by_split") != expected):
+    if manifest.get("rows_by_split") != expected:
         raise SystemExit(f"Expected the original DeepMath v1 split counts {expected}")
     if (sha256_file(DEFAULT_SOURCE) != manifest.get("source_sha256")
             or sha256_file(DEFAULT_EVAL) != manifest.get("evaluation_exclusion_sha256")):
@@ -100,7 +104,7 @@ def read_initial_splits(directory):
             raise SystemExit(f"{path} has {len(rows)} rows, expected {count}")
         splits[split] = rows
         hashes[split] = digest.hexdigest()
-        if hashes[split] != manifest.get("split_sha256", {}).get(split):
+        if hashes[split] != INITIAL_V1_SPLIT_SHA256[split]:
             raise SystemExit(f"Initial split hash mismatch: {path}")
     return splits, {"manifest_sha256": sha256_file(manifest_path), "split_sha256": hashes}
 
