@@ -14,6 +14,7 @@ RUN_TAG=${2:?Usage: sbatch script MODEL_ID RUN_TAG [LIMIT_PER_LEVEL] [CONDITION 
 LIMIT=${3:-1}
 THINKING_MODE=${THINKING_MODE:-}
 THINKING_TOKEN_BUDGET=${THINKING_TOKEN_BUDGET:-}
+LOCAL_API_MODE=${LOCAL_API_MODE:-}
 if (( $# >= 3 )); then shift 3; else set --; fi
 CONDITIONS=("$@")
 if (( ${#CONDITIONS[@]} == 0 )); then CONDITIONS=(yo_base yo_cot yo_en_cot); fi
@@ -22,6 +23,7 @@ case "$MODEL_ID" in
     SERVING_ARGS=(--max-model-len 16384 --reasoning-parser qwen3)
     PROFILE_THINKING=on
     PROFILE_THINKING_BUDGET=3000
+    PROFILE_API_MODE=chat
     PRECISION_LABEL=BF16
     ;;
   McGill-NLP/AfriqueQwen3.5-9B-50Langs-Instruct-v1)
@@ -30,6 +32,7 @@ case "$MODEL_ID" in
     SERVING_ARGS=(--language-model-only --max-model-len 12288 --reasoning-parser qwen3)
     PROFILE_THINKING=on
     PROFILE_THINKING_BUDGET=3000
+    PROFILE_API_MODE=chat
     PRECISION_LABEL=BF16
     ;;
   Sunbird/Sunflower-Qwen3.5-9B)
@@ -37,25 +40,33 @@ case "$MODEL_ID" in
     SERVING_ARGS=(--max-model-len 8192 --quantization fp8 --reasoning-parser qwen3)
     PROFILE_THINKING=off
     PROFILE_THINKING_BUDGET=0
+    PROFILE_API_MODE=chat
     PRECISION_LABEL=FP8
     ;;
   McGill-NLP/AfriqueGemma-4B)
-    # Base checkpoint. Use the model's own chat template without Qwen parser args.
+    # Base checkpoint: use raw text completions as in the model card's quickstart.
     SERVING_ARGS=(--max-model-len 8192)
     PROFILE_THINKING=default
     PROFILE_THINKING_BUDGET=0
+    PROFILE_API_MODE=completion
     PRECISION_LABEL=BF16
     ;;
   *) echo 'This launcher supports Qwen3-4B/8B, AfriqueQwen3.5-9B-50Langs-Instruct-v1, Sunflower-Qwen3.5-9B and AfriqueGemma-4B.' >&2; exit 1 ;;
 esac
 THINKING_MODE=${THINKING_MODE:-$PROFILE_THINKING}
 THINKING_TOKEN_BUDGET=${THINKING_TOKEN_BUDGET:-$PROFILE_THINKING_BUDGET}
+LOCAL_API_MODE=${LOCAL_API_MODE:-$PROFILE_API_MODE}
 [[ "$RUN_TAG" =~ ^[A-Za-z0-9._-]+$ && "$RUN_TAG" != "." && "$RUN_TAG" != ".." ]] || { echo 'Invalid run tag'; exit 1; }
 [[ "$LIMIT" =~ ^(0|[1-9][0-9]{0,2})$ ]] || { echo 'Limit must be >=0'; exit 1; }
 (( LIMIT == 0 || LIMIT <= 125 )) || { echo 'Limit per difficulty must be 0 or at most 125'; exit 1; }
 case "$THINKING_MODE" in on|off|default) ;; *) echo 'THINKING_MODE must be on, off, or default'; exit 1;; esac
+case "$LOCAL_API_MODE" in chat|completion) ;; *) echo 'LOCAL_API_MODE must be chat or completion'; exit 1;; esac
 [[ "$THINKING_TOKEN_BUDGET" =~ ^(0|[1-9][0-9]{0,3})$ ]] && (( THINKING_TOKEN_BUDGET < 5000 )) || { echo 'Thinking budget must be 0-4999'; exit 1; }
 if [[ "$THINKING_MODE" == off ]]; then THINKING_TOKEN_BUDGET=0; fi
+if [[ "$LOCAL_API_MODE" == completion && ( "$THINKING_MODE" != default || "$THINKING_TOKEN_BUDGET" != 0 ) ]]; then
+  echo 'Raw completion mode does not support chat-template thinking controls' >&2
+  exit 1
+fi
 for condition in "${CONDITIONS[@]}"; do
   case "$condition" in yo_base|yo_cot|yo_en_cot|yo_backtranslated|en_base|en_cot) ;;
     *) echo "Unknown condition: $condition"; exit 1;; esac
@@ -74,7 +85,7 @@ if [[ ! -s "$REV_FILE" ]]; then
 fi
 MODEL_REV=$(cat "$REV_FILE")
 [[ "$MODEL_REV" =~ ^[a-f0-9]{40}$ ]] || { echo "Invalid pinned checkpoint revision"; exit 1; }
-echo "Model $MODEL_ID@$MODEL_REV $PRECISION_LABEL, thinking=$THINKING_MODE, job=$SLURM_JOB_ID"
+echo "Model $MODEL_ID@$MODEL_REV $PRECISION_LABEL, api_mode=$LOCAL_API_MODE, thinking=$THINKING_MODE, job=$SLURM_JOB_ID"
 git rev-parse HEAD
 .venv/bin/python -m pip freeze > "logs/${RUN_TAG}-environment-${SLURM_JOB_ID}.txt"
 PORT=$(.venv/bin/python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
@@ -104,6 +115,7 @@ for condition in "${CONDITIONS[@]}"; do
   .venv/bin/python scripts/13_evaluate_zeroshot.py \
     --model "local:${MODEL_ID##*/}" --local-base-url "http://127.0.0.1:$PORT/v1" \
     --local-artifact "$MODEL_ID@$MODEL_REV $PRECISION_LABEL" --local-thinking "$THINKING_MODE" \
+    --local-api-mode "$LOCAL_API_MODE" \
     --variant "$VARIANT" --condition "$condition" --run-tag "$RUN_TAG" \
     --temperature 0.1 --max-tokens 5000 --thinking-token-budget "$THINKING_TOKEN_BUDGET" \
     --concurrency 4 --sleep 0 \

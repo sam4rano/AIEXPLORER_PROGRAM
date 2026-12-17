@@ -110,7 +110,7 @@ def rescore(records: list[dict]) -> list[dict]:
     return records
 
 
-SETTINGS = ("model_key", "backend", "model", "local_artifact", "thinking_mode",
+SETTINGS = ("model_key", "backend", "model", "local_api_mode", "local_artifact", "thinking_mode",
             "thinking_token_budget", "reasoning_token_budget", "reasoning_budget_mode",
             "prompt_version", "condition", "max_tokens", "temperature", "reasoning_effort")
 
@@ -128,6 +128,9 @@ def load_records(path: Path) -> list[dict]:
             try:
                 row = json.loads(line)
                 key = row["id"]
+                if row.get("backend") == "local":
+                    # Historical local runs used the chat-completions endpoint.
+                    row.setdefault("local_api_mode", "chat")
                 if not key or not row["model_key"] or not row["expected_answer"].strip():
                     raise ValueError("missing ID, model or reference")
                 if not row.get("error") and not isinstance(row["response"], str):

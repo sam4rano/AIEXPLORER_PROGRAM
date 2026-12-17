@@ -240,6 +240,16 @@ def call_model(entry: dict, prompt: str, max_tokens: int, temperature: float) ->
     if backend == "local":
         from openai import OpenAI
         client = OpenAI(api_key="local", base_url=entry["base_url"], timeout=600)
+        api_mode = entry.get("api_mode", "chat")
+        if api_mode == "completion":
+            resp = client.completions.create(
+                model=spec, prompt=prompt, max_tokens=max_tokens, temperature=temperature)
+            choice = resp.choices[0]
+            return {"content": choice.text or "", "reasoning": "",
+                    "finish_reason": choice.finish_reason, "usage": _usage(resp),
+                    "served_model": getattr(resp, "model", None) or spec, "provider": "local"}
+        if api_mode != "chat":
+            raise ValueError(f"Unsupported local API mode: {api_mode}")
         extra = {}
         if entry.get("thinking") != "default":
             extra["chat_template_kwargs"] = {"enable_thinking": entry["thinking"] == "on"}
@@ -373,6 +383,7 @@ def run_one(key: str, entry: dict, q: dict, args) -> dict:
             "model_key": key, "backend": entry["backend"], "model": entry["model"],
             "served_model": out.get("served_model", entry["model"]),
             "provider": out.get("provider"),
+            "local_api_mode": entry.get("api_mode") if entry["backend"] == "local" else None,
             "local_artifact": entry.get("artifact"), "thinking_mode": entry.get("thinking"),
             "thinking_token_budget": entry.get("thinking_token_budget"),
             "reasoning_token_budget": entry.get("reasoning_token_budget"),
@@ -397,6 +408,7 @@ def run_one(key: str, entry: dict, q: dict, args) -> dict:
             "requested_response_language": requested_response_language,
             "model_key": key, "backend": entry["backend"], "model": entry["model"],
             "max_tokens": args.max_tokens,
+            "local_api_mode": entry.get("api_mode") if entry["backend"] == "local" else None,
             "local_artifact": entry.get("artifact"), "thinking_mode": entry.get("thinking"),
             "thinking_token_budget": entry.get("thinking_token_budget"),
             "reasoning_token_budget": entry.get("reasoning_token_budget"),
@@ -431,6 +443,7 @@ def validate_inputs(records, questions, key, entry, args):
         q = expected.get(r["id"])
         if not q or any(r.get(k) != value for k, value in {
             "model_key": key, "model": entry["model"], "backend": entry["backend"],
+            "local_api_mode": entry.get("api_mode") if entry["backend"] == "local" else None,
             "condition": args.condition, "prompt_version": PROMPT_VERSION,
             "data_variant": DATA_VARIANT, "dataset_sha256": DATASET_SHA256,
             "prompt": build_prompt(q, args.condition), "split": q["split"],
@@ -450,6 +463,7 @@ def run_model(key: str, entry: dict, questions: list[dict], args) -> Path:
             "thinking_token_budget": entry.get("thinking_token_budget"),
             "reasoning_token_budget": entry.get("reasoning_token_budget"),
             "reasoning_budget_mode": entry.get("reasoning_budget_mode"),
+            "local_api_mode": entry.get("api_mode") if entry["backend"] == "local" else None,
             "max_tokens": args.max_tokens, "temperature": args.temperature,
             "reasoning_effort": entry.get("effort"),
             "scorer_version": SCORER_VERSION, "sample_limit": args.limit,
@@ -563,6 +577,8 @@ def main():
     targets.add_argument("--group", choices=list(GROUPS), help="Model group to run")
     ap.add_argument("--local-base-url", default="http://127.0.0.1:8000/v1")
     ap.add_argument("--local-artifact", help="Exact checkpoint revision and precision/quantization for local runs")
+    ap.add_argument("--local-api-mode", choices=("chat", "completion"), default="chat",
+                    help="Local endpoint mode; completion sends the built prompt as raw text")
     ap.add_argument("--local-thinking", choices=("default", "on", "off"), default="default")
     ap.add_argument("--thinking-token-budget", type=int, default=0,
                     help="Per-request reasoning budget for a local vLLM model that supports it; default is disabled")
@@ -613,6 +629,11 @@ def main():
         ap.error("--reasoning-token-budget applies to OpenRouter models; use --thinking-token-budget for supported local vLLM models")
     if args.reasoning_token_budget > 0 and args.reasoning_effort != "none" and has_openrouter:
         ap.error("Use either --reasoning-token-budget or --reasoning-effort for OpenRouter, not both")
+    if args.local_api_mode == "completion" and any(e["backend"] == "local" for _, e in models):
+        if args.local_thinking != "default" or args.thinking_token_budget > 0:
+            ap.error("Raw completion mode does not use chat-template thinking controls")
+        if args.reasoning_effort != "none":
+            ap.error("Raw completion mode does not support --reasoning-effort")
     effort = None if args.reasoning_effort == "none" else args.reasoning_effort
     models = [(key, {**entry, "effort": effort}) for key, entry in models]
     if len(set(key for key, _ in models)) != len(models):
@@ -624,6 +645,7 @@ def main():
             ap.error("Use a distinct --run-tag for local model/precision/thinking settings")
         models = [(key, {**entry, "base_url": args.local_base_url,
                           "artifact": args.local_artifact, "thinking": args.local_thinking,
+                          "api_mode": args.local_api_mode,
                           "thinking_token_budget": (args.thinking_token_budget
                               if args.thinking_token_budget > 0 and args.local_thinking != "off" else None)})
                   for key, entry in models]
@@ -696,7 +718,8 @@ def evaluate_variant(args, models, questions):
     # Offline reports describe the saved run, never the rescoring CLI defaults.
     settings = {r["model_key"]: {k: r.get(k) for k in (
         "model", "backend", "local_artifact", "temperature", "max_tokens", "thinking_mode",
-        "thinking_token_budget", "reasoning_effort", "reasoning_token_budget", "reasoning_budget_mode")}
+        "local_api_mode", "thinking_token_budget", "reasoning_effort", "reasoning_token_budget",
+        "reasoning_budget_mode")}
         for r in all_records}
 
     def shared(key):

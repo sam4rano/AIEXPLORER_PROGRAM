@@ -47,10 +47,13 @@ the pinned server before it is considered runnable. Sunflower uses an FP8
 profile with an 8,192-token context and thinking disabled, following its
 [model card](https://huggingface.co/Sunbird/Sunflower-Qwen3.5-9B), which lists
 Yorùbá as well supported and says reasoning is not yet optimized. AfriqueGemma
-uses BF16 and an 8,192-token context with its native chat template and default
-generation mode. It is a base checkpoint, so smoke review must check whether it
-follows the evaluation prompt. These profiles record their different thinking
-settings in output metadata. Other vLLM architectures and the MiniCPM GGUF checkpoint are not wired into this launcher. MiniCPM
+uses BF16 and an 8,192-token context. It is a base/pretrained checkpoint, and
+its profile uses
+vLLM's raw text-completion endpoint, matching the model card's plain-text
+generation example; the selected endpoint is recorded as `local_api_mode` in
+every result. Use a new run tag when comparing this route with a historical
+chat-completions run. This route removes the chat-template wrapper but does not
+make a base checkpoint instruction-tuned. Other vLLM architectures and the MiniCPM GGUF checkpoint are not wired into this launcher. MiniCPM
 requires a separate `llama.cpp` OpenAI-compatible server profile. Do not change
 the model alias to another backend or silently swap checkpoint precision within
 an existing run tag.
@@ -234,7 +237,7 @@ sbatch scripts/cluster/eval_small_model.sbatch \
 sbatch scripts/cluster/eval_small_model.sbatch \
   Sunbird/Sunflower-Qwen3.5-9B sunflower-qwen3.5-9b-yocot-smoke 1 yo_cot
 sbatch scripts/cluster/eval_small_model.sbatch \
-  McGill-NLP/AfriqueGemma-4B afriquegemma-4b-yocot-smoke 1 yo_cot
+  McGill-NLP/AfriqueGemma-4B afriquegemma-4b-yocot-completion-smoke 1 yo_cot
 ```
 
 Inspect `logs/yor-small-eval-JOBID.out` and the run-specific server log. Batch

@@ -18,7 +18,7 @@ The fresh zero-shot comparison is capped at **20 distinct checkpoints**. Provide
 | 3 | `nanbeige4.3-3b` | `Nanbeige/Nanbeige4.3-3B` | COMA local, vLLM | 4B BF16; requires Nanbeige parser check; card lists English/Chinese |
 | 4 | `minicpm5-15b-a2.5b` | `openbmb/MiniCPM5-15B-A2.5B-GGUF` (Q4_K_M) | COMA local, llama.cpp | 9.1 GB GGUF; needs llama.cpp runtime, not the current vLLM launcher |
 | 5 | `nemotron-cascade-14b-thinking` | `nvidia/Nemotron-Cascade-14B-Thinking` | COMA local, vLLM | 14B BF16; card lists English/Arabic |
-| 6 | `afriquegemma-4b` | `McGill-NLP/AfriqueGemma-4B` | COMA local, vLLM | Yorùbá is listed; base checkpoint, smoke uses native chat template and default generation mode |
+| 6 | `afriquegemma-4b` | `McGill-NLP/AfriqueGemma-4B` | COMA local, vLLM | Yorùbá is listed; base/pretrained checkpoint; use raw text completion mode, not chat-template requests |
 | 7 | `afriqueqwen3.5-9b-50langs` | `McGill-NLP/AfriqueQwen3.5-9B-50Langs-Instruct-v1` | COMA local, vLLM | 9B BF16; confirm Yorùbá coverage and parser support |
 | 8 | `ministral3-14b-reasoning` | `mistralai/Ministral-3-14B-Reasoning-2512` | COMA local, vLLM | 14B BF16; `mistral` reasoning parser and `mistral_common` version check required |
 | 9 | `gpt-oss-20b` | `openai/gpt-oss-20b` | COMA local, vLLM | Prior API smoke; local parser/server profile pending |

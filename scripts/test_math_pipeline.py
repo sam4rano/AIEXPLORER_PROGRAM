@@ -42,6 +42,32 @@ class OfflineChecks(unittest.TestCase):
                      ("100000000000000001", "100000000000000000"), ("x=1", "y=1")):
             self.assertFalse(is_correct(a, b))
 
+    def test_local_raw_completion_mode(self):
+        calls = []
+
+        class FakeClient:
+            def __init__(self, **kwargs):
+                self.completions = SimpleNamespace(create=self.create)
+
+            def create(self, **kwargs):
+                calls.append(kwargs)
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(text="\n\\boxed{4}", finish_reason="stop")],
+                    usage=None, model="AfriqueGemma-4B")
+
+        fake_openai = SimpleNamespace(OpenAI=FakeClient)
+        with patch.dict(sys.modules, {"openai": fake_openai}):
+            result = ev.call_model({
+                "backend": "local", "model": "AfriqueGemma-4B", "api_mode": "completion",
+                "base_url": "http://127.0.0.1:1234/v1",
+            }, "Yoruba question\nShort instruction", 512, 0.1)
+        self.assertEqual(result["content"], "\n\\boxed{4}")
+        self.assertEqual(result["finish_reason"], "stop")
+        self.assertEqual(calls, [{
+            "model": "AfriqueGemma-4B", "prompt": "Yoruba question\nShort instruction",
+            "max_tokens": 512, "temperature": 0.1,
+        }])
+
     def test_dataset_pairing(self):
         with patch.object(ev, "DATA_VARIANT", "yor_num_words_v1"):
             words = ev.load_questions("yo_cot")
