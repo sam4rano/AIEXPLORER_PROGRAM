@@ -42,12 +42,14 @@ findmnt -T "$HOME/nobackup"
 ```
 
 The scripts refuse to write model checkpoints unless the training run path is
-on a filesystem whose mount target ends in `/storage/nobackup`. The default
-data layout in the commands below assumes the audio and
-`line_index_Yoruba.tsv` are both under:
+on a filesystem whose mount target ends in `/storage/nobackup`. The discovered
+Wazobia input data is under the home directory, while prepared manifests,
+token shards, and checkpoints should go under `nobackup`. The scripts read
+input data in place and write generated artifacts to the supplied output
+paths. The current input layout is:
 
 ```text
-/storage/nobackup/$USER/yor_tts_data/Yoruba/
+$HOME/yor_tts_data/Yoruba/
 ```
 
 Set `DATA_ROOT` to the actual location if yours differs. The current TSV uses
@@ -64,7 +66,7 @@ to `data_audit.json`. It makes deterministic speaker-disjoint 90/5/5
 train/validation/test splits. Test audio is not tokenized or used for training.
 
 ```bash
-DATA_ROOT="$HOME/nobackup/yor_tts_data/Yoruba"
+DATA_ROOT="$HOME/yor_tts_data/Yoruba"
 PREPARED_DIR="$HOME/nobackup/omnivoice_yoruba/prepared/yoruba-v1"
 export PYTHON="$PWD/.venv-omnivoice-yoruba/bin/python"
 sbatch finetuning/omnivoice_yoruba/prepare_data.sbatch \
