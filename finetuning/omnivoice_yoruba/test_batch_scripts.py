@@ -26,6 +26,12 @@ class BatchScriptTests(unittest.TestCase):
         self.assertIn("SLURM_ARRAY_TASK_ID", content)
         self.assertIn("--chunk-id", content)
 
+    def test_prepare_wrapper_exposes_conditioning_mode_to_manifest_builder(self):
+        content = (ROOT / "prepare_data.sbatch").read_text(encoding="utf-8")
+        self.assertIn("CONDITIONING_MODE=${4:-baseline}", content)
+        self.assertIn('--conditioning-mode "$CONDITIONING_MODE"', content)
+        self.assertIn('|| "$CONDITIONING_MODE" == emotion', content)
+
     def test_training_wrapper_checks_shared_storage_before_writing_run(self):
         content = (ROOT / "train.sbatch").read_text(encoding="utf-8")
         self.assertIn("#SBATCH --gres=gpu:nvidia:1", content)

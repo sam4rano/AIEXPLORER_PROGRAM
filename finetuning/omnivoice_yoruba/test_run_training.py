@@ -11,6 +11,19 @@ from finetuning.omnivoice_yoruba.run_training import (
 
 
 class RunTrainingTests(unittest.TestCase):
+    def test_emotion_training_config_uses_instructions_and_preserves_baseline(self):
+        config_dir = Path(__file__).parent / "config"
+        baseline = json.loads((config_dir / "train_config_finetune_sdpa.json").read_text())
+        emotion = json.loads((config_dir / "train_config_finetune_emotion_sdpa.json").read_text())
+
+        self.assertEqual(baseline["instruct_ratio"], 0.0)
+        self.assertEqual(baseline["only_instruct_ratio"], 0.0)
+        self.assertEqual(emotion["instruct_ratio"], 1.0)
+        self.assertEqual(emotion["only_instruct_ratio"], 0.5)
+        for key, value in baseline.items():
+            if key not in {"instruct_ratio", "only_instruct_ratio"}:
+                self.assertEqual(emotion[key], value, key)
+
     def write_complete_checkpoint(self, path: Path) -> None:
         path.mkdir(parents=True)
         for name in ("model.safetensors", "optimizer.bin", "scheduler.bin", "random_states_0.pkl"):

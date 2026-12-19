@@ -20,9 +20,12 @@ class TokenizeError(ValueError):
 ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
-def _jsonl_count(path: Path) -> int:
-    count = 0
-    seen: set[str] = set()
+CONDITIONING_FIELDS = ("emotion", "instruct")
+
+
+def _input_metadata(path: Path) -> tuple[int, dict[str, dict[str, object]]]:
+    expected: dict[str, dict[str, object]] = {}
+    conditioning_keys: set[str] | None = None
     with path.open(encoding="utf-8") as handle:
         for line_number, line in enumerate(handle, start=1):
             if not line.strip():
@@ -35,16 +38,32 @@ def _jsonl_count(path: Path) -> int:
                 if not row.get(required):
                     raise TokenizeError(f"{path}:{line_number}: missing non-empty {required!r}")
             sample_id = str(row["id"])
-            if sample_id in seen:
+            if sample_id in expected:
                 raise TokenizeError(f"{path}:{line_number}: duplicate ID {sample_id!r}")
-            seen.add(sample_id)
-            count += 1
-    if count == 0:
+            fields = {key: row[key] for key in CONDITIONING_FIELDS if key in row}
+            if "instruct" in fields and (not isinstance(fields["instruct"], str) or not fields["instruct"].strip()):
+                raise TokenizeError(f"{path}:{line_number}: empty 'instruct' conditioning value")
+            if conditioning_keys is None:
+                conditioning_keys = set(fields)
+            elif set(fields) != conditioning_keys:
+                raise TokenizeError(
+                    f"{path}:{line_number}: inconsistent emotion/instruct fields across chunk"
+                )
+            expected[sample_id] = fields
+    if not expected:
         raise TokenizeError(f"chunk manifest is empty: {path}")
-    return count
+    return len(expected), expected
 
 
-def _validate_output(attempt_dir: Path, expected: int) -> None:
+def _jsonl_count(path: Path) -> int:
+    return _input_metadata(path)[0]
+
+
+def _validate_output(
+    attempt_dir: Path,
+    expected: int,
+    expected_metadata: dict[str, dict[str, object]] | None = None,
+) -> None:
     data_list = attempt_dir / "data.lst"
     error_log = attempt_dir / "errors.jsonl"
     if not data_list.is_file():
@@ -55,6 +74,7 @@ def _validate_output(attempt_dir: Path, expected: int) -> None:
     if not lines:
         raise TokenizeError(f"OmniVoice wrote an empty data.lst in {attempt_dir}")
     tokenized = 0
+    observed_ids: set[str] = set()
     for line_number, fields in enumerate(lines, start=1):
         if len(fields) != 4:
             raise TokenizeError(f"{data_list}:{line_number}: expected four data.lst fields")
@@ -70,9 +90,41 @@ def _validate_output(attempt_dir: Path, expected: int) -> None:
             raise TokenizeError(f"{data_list}:{line_number}: missing/empty token archive {tar_path}")
         if not metadata_path.is_file() or metadata_path.stat().st_size == 0:
             raise TokenizeError(f"{data_list}:{line_number}: missing/empty shard metadata {metadata_path}")
+        if expected_metadata is not None:
+            with metadata_path.open(encoding="utf-8") as metadata_handle:
+                for metadata_line, raw in enumerate(metadata_handle, start=1):
+                    if not raw.strip():
+                        continue
+                    try:
+                        metadata = json.loads(raw)
+                    except json.JSONDecodeError as exc:
+                        raise TokenizeError(
+                            f"{metadata_path}:{metadata_line}: invalid JSON metadata"
+                        ) from exc
+                    sample_id = str(metadata.get("id", ""))
+                    if sample_id not in expected_metadata:
+                        raise TokenizeError(
+                            f"{metadata_path}:{metadata_line}: unexpected metadata ID {sample_id!r}"
+                        )
+                    if sample_id in observed_ids:
+                        raise TokenizeError(
+                            f"{metadata_path}:{metadata_line}: duplicate metadata ID {sample_id!r}"
+                        )
+                    observed_ids.add(sample_id)
+                    for key, value in expected_metadata[sample_id].items():
+                        if metadata.get(key) != value:
+                            raise TokenizeError(
+                                f"{metadata_path}:{metadata_line}: conditioning metadata {key!r} "
+                                f"missing or changed for {sample_id!r}"
+                            )
         tokenized += sample_count
     if tokenized != expected:
         raise TokenizeError(f"tokenized {tokenized} records, expected {expected}")
+    if expected_metadata is not None and observed_ids != set(expected_metadata):
+        missing = sorted(set(expected_metadata) - observed_ids)
+        raise TokenizeError(
+            f"conditioning metadata is missing for {len(missing)} input records; examples: {missing[:5]}"
+        )
 
 
 def tokenize_chunk(
@@ -96,7 +148,7 @@ def tokenize_chunk(
     source = prepared_dir / "chunks" / split / f"chunk-{chunk_id:06d}.jsonl"
     if not source.is_file():
         raise TokenizeError(f"chunk manifest not found: {source}")
-    expected = _jsonl_count(source)
+    expected, expected_metadata = _input_metadata(source)
     token_split = "dev" if split == "val" else split
     chunk_root = token_root / token_split / f"chunk-{chunk_id:06d}"
     completed = sorted(
@@ -106,7 +158,7 @@ def tokenize_chunk(
     if len(completed) > 1:
         raise TokenizeError(f"multiple successful attempts already exist for {split} chunk {chunk_id:06d}")
     if completed:
-        _validate_output(completed[0], expected)
+        _validate_output(completed[0], expected, expected_metadata)
         print(f"Chunk already complete, reusing {completed[0]}", flush=True)
         return completed[0]
 
@@ -144,7 +196,7 @@ def tokenize_chunk(
     result = subprocess.run(command, cwd=omnivoice_dir, check=False)
     if result.returncode != 0:
         raise TokenizeError(f"OmniVoice tokenization exited with status {result.returncode}; outputs kept at {attempt_dir}")
-    _validate_output(attempt_dir, expected)
+    _validate_output(attempt_dir, expected, expected_metadata)
     (attempt_dir / "SUCCESS").write_text(f"{expected} records\n", encoding="utf-8")
     print(f"Completed {split} chunk {chunk_id:06d}: {expected} utterances → {attempt_dir}", flush=True)
     return attempt_dir

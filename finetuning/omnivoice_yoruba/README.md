@@ -100,11 +100,19 @@ export PYTHON="$PWD/.venv-omnivoice-yoruba/bin/python"
 mkdir -p logs
 ```
 
-For example, if the audit reports 55 train chunks and 4 validation chunks:
+For example, if the audit reports 55 train chunks and 4 validation chunks,
+submit the train array first:
 
 ```bash
 sbatch --export=ALL --array=0-54%1 \
   finetuning/omnivoice_yoruba/tokenize_chunk.sbatch train
+```
+
+Wait for the train array to finish (`squeue --me` shows no remaining tasks),
+then submit validation. `%1` limits tasks within one array; it does not limit
+two separate arrays submitted at the same time.
+
+```bash
 sbatch --export=ALL --array=0-3%1 \
   finetuning/omnivoice_yoruba/tokenize_chunk.sbatch val
 ```
@@ -195,12 +203,250 @@ No actual COMA job, CUDA smoke, or dataset-wide audio decode has been run by
 this repository change. The real-data GPU smoke and listening check remain
 required before treating the training setup as validated.
 
+## 7. Emotion-conditioned Yorùbá training
+
+The emotion experiment is maintained on branch
+`codex/omnivoice-yoruba-emotion`, based on `codex/omnivoice-yoruba` at
+`13efe33`. It is an additional experiment: the baseline preparation mode and
+`config/train_config_finetune_sdpa.json` remain unchanged.
+
+The current index audit, reported from COMA, contains 305,200 clips:
+
+| Index label | Clips | Speakers | Training instruction |
+| --- | ---: | ---: | --- |
+| `PROFESSIONAL` | 133,305 | 91 | `Speak in a neutral, professional tone.` |
+| `HAPPY` | 95,494 | 91 | `Speak happily in a warm, upbeat tone.` |
+| `EMPATHETIC` | 76,401 | 91 | `Speak with calm empathy, warmth, and attentive customer-service delivery.` |
+
+For this experiment, `PROFESSIONAL` means neutral/professional delivery.
+`APATHETIC` is not an accepted label; the corpus label is `EMPATHETIC`. The
+emotion preparation mode requires every row to have one of the three supported
+labels and requires all three labels in every split. It keeps the original
+speaker-disjoint split policy and reports per-label row and speaker counts.
+
+The preparation step writes `emotion` and the mapped `instruct` into every
+manifest row. OmniVoice's token extractor carries the full JSON label into its
+paired shard metadata. Our wrapper verifies each emitted sample ID and checks
+that the `emotion` and `instruct` values survived tokenization before it writes
+the chunk `SUCCESS` marker. The separate
+`config/train_config_finetune_emotion_sdpa.json` sets `instruct_ratio` to 1.0
+and `only_instruct_ratio` to 0.5. This follows OmniVoice's instruction-training
+recipe while keeping both instruction-only voice design and prompted examples
+in the experiment. It is an experimental Yorùbá style-control run; a smoke and
+listening evaluation are still required.
+
+### Update COMA without disturbing the existing checkout
+
+Push the reviewed feature branch from the development machine:
+
+```bash
+git push -u origin codex/omnivoice-yoruba-emotion
+```
+
+On COMA, keep the existing checkout intact and create a separate worktree so
+active jobs or unrelated local changes are not disturbed.
+Use the repository path that already contains the COMA checkout:
+
+```bash
+export BASE_REPO="$HOME/AIEXPLORER_PROGRAM"
+export EMOTION_REPO="$HOME/AIEXPLORER_PROGRAM-omnivoice-emotion"
+git -C "$BASE_REPO" status --short --branch
+squeue --me
+git -C "$BASE_REPO" fetch origin \
+  codex/omnivoice-yoruba-emotion:refs/remotes/origin/codex/omnivoice-yoruba-emotion
+git -C "$BASE_REPO" worktree add --track \
+  -b codex/omnivoice-yoruba-emotion \
+  "$EMOTION_REPO" origin/codex/omnivoice-yoruba-emotion
+cd "$EMOTION_REPO"
+git status --short --branch
+mkdir -p logs
+```
+
+If that branch already exists as a COMA worktree, inspect its status and use
+`git pull --ff-only` only when it is clean. Do not switch or update the old
+checkout while its jobs are running. Keep the data and all generated artifacts
+on their established paths; this change does not copy or move the corpus.
+
+Use a new prepared directory and token root. The existing `yoruba-v1`
+manifests and token shards were made without the instruction field and are not
+valid emotion-training inputs.
+
+```bash
+export DATA_ROOT="$HOME/yor_tts_data/Yoruba"
+export PREPARED_DIR="$HOME/nobackup/omnivoice_yoruba/prepared/yoruba-emotion-v1"
+export TOKEN_ROOT="$HOME/nobackup/omnivoice_yoruba/tokens/yoruba-emotion-v1"
+export OMNIVOICE_DIR="$HOME/OmniVoice"
+export PYTHON="$HOME/AIEXPLORER_PROGRAM/.venv-omnivoice-yoruba/bin/python"
+export PERSISTENT_ROOT="$HOME/nobackup"
+export DATA_CONFIG="$TOKEN_ROOT/data_config.json"
+export TRAIN_CONFIG="$EMOTION_REPO/finetuning/omnivoice_yoruba/config/train_config_finetune_emotion_sdpa.json"
+test -x "$PYTHON" && "$PYTHON" --version
+test -f "$OMNIVOICE_DIR/omnivoice/scripts/extract_audio_tokens.py"
+git -C "$OMNIVOICE_DIR" rev-parse HEAD
+df -h "$PERSISTENT_ROOT"
+findmnt -T "$PERSISTENT_ROOT"+sinfo
+squeue --me
+```
+
+The Python path must exist before submitting. A previous preparation attempt
+failed because `.venv-omnivoice-yoruba/bin/python` was missing; these checks
+make that visible in the login shell before Slurm queues work. If the check
+fails, point `PYTHON` to the actual installed environment and verify OmniVoice
+is installed there before submitting tokenization or training.
+
+Prepare and check the emotion audit before submitting any GPU array:
+
+```bash
+sbatch finetuning/omnivoice_yoruba/prepare_data.sbatch \
+  "$DATA_ROOT" "$PREPARED_DIR" 5000 emotion
+squeue --me
+```
+
+`sbatch` prints the job ID. Use it to follow the preparation log live:
+
+```bash
+PREP_JOB=JOB_ID_FROM_SBATCH
+tail -F "logs/ov-yo-prepare-${PREP_JOB}.out"
+```
+
+When the preparation job finishes successfully, verify the audit and manifests:
+
+```bash
+"$PYTHON" - "$PREPARED_DIR/data_audit.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    audit = json.load(f)
+print("records:", audit["records"])
+print("conditioning mode:", audit["conditioning_mode"])
+print("emotion counts:", audit["emotion_counts"])
+print("emotion speakers:", audit["emotion_speakers"])
+print("split emotion counts:", audit["split_emotion_counts"])
+print("tokenization chunks:", audit["tokenization_chunks"])
+PY
+```
+
+Expected source counts are 305,200 total, with labels `PROFESSIONAL`, `HAPPY`,
+and `EMPATHETIC`. Stop if `conditioning_mode` is not `emotion`, a class is
+missing from a split, or the counts differ from the data revision you intend
+to train on.
+
+Tokenize one chunk first and inspect its output metadata before launching all
+chunks. For the reported split sizes this is 55 train chunks and 4 validation
+chunks. The arrays below must run one after the other because each array can
+use one GPU task:
+
+```bash
+export PREPARED_DIR TOKEN_ROOT OMNIVOICE_DIR PYTHON
+sbatch --export=ALL --array=0-0%1 \
+  finetuning/omnivoice_yoruba/tokenize_chunk.sbatch train
+```
+
+Check the first task's `SUCCESS` marker and inspect its paired label JSONL for
+non-empty `emotion` and `instruct` values. Find and inspect the completed shard
+metadata with:
+
+```bash
+find "$TOKEN_ROOT/train/chunk-000000" -path '*/txts/*.jsonl' -type f -print
+```
+
+The wrapper performs the ID and conditioning checks for every tokenized
+chunk. After the smoke chunk succeeds, submit the remaining train array and
+wait for it to finish before submitting validation:
+
+```bash
+sbatch --export=ALL --array=0-54%1 \
+  finetuning/omnivoice_yoruba/tokenize_chunk.sbatch train
+```
+
+After the train array has completed (`squeue --me` shows no remaining tasks),
+submit validation:
+
+```bash
+sbatch --export=ALL --array=0-3%1 \
+  finetuning/omnivoice_yoruba/tokenize_chunk.sbatch val
+```
+
+For live array feedback, use the array job ID printed by `sbatch` and the task
+ID in the Slurm log name:
+
+```bash
+TOKEN_ARRAY_JOB=ARRAY_JOB_ID_FROM_SBATCH
+tail -F "logs/ov-yo-tokenize-${TOKEN_ARRAY_JOB}_0.out"
+```
+
+Wait for both arrays to finish, then build the data config:
+
+```bash
+"$PYTHON" finetuning/omnivoice_yoruba/build_data_config.py \
+  --prepared-dir "$PREPARED_DIR" \
+  --token-root "$TOKEN_ROOT" \
+  --output "$DATA_CONFIG"
+```
+
+Run a separate three-step smoke with the emotion config, fresh config and run
+paths, and confirm finite training/validation metrics plus a complete resumable
+checkpoint:
+
+```bash
+export TRAIN_CONFIG="$HOME/nobackup/omnivoice_yoruba/configs/yoruba-emotion-smoke.json"
+mkdir -p "$(dirname "$TRAIN_CONFIG")"
+cp "$EMOTION_REPO/finetuning/omnivoice_yoruba/config/train_config_finetune_emotion_sdpa.json" "$TRAIN_CONFIG"
+"$PYTHON" - "$TRAIN_CONFIG" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8") as f:
+    config = json.load(f)
+config.update(steps=3, save_steps=1, eval_steps=1)
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(config, f, indent=2)
+    f.write("\n")
+PY
+sbatch --export=ALL finetuning/omnivoice_yoruba/train.sbatch yoruba-emotion-smoke-v1
+```
+
+If smoke metrics and checkpoint load/save are clean, submit the full run with a
+new run tag and the dedicated emotion config:
+
+```bash
+export TRAIN_CONFIG="$EMOTION_REPO/finetuning/omnivoice_yoruba/config/train_config_finetune_emotion_sdpa.json"
+sbatch --export=ALL finetuning/omnivoice_yoruba/train.sbatch yoruba-emotion-v1
+```
+
+The training wrapper retains its one-GPU, 64 GB RAM, 23.5-hour Slurm request
+and resumable checkpoint behavior. Training still needs a held-out synthesis
+and listening pass. Compare the same test texts using each of the three
+instructions; assess Yorùbá intelligibility with ASR separately from whether
+listeners hear the intended neutral, happy, or empathetic delivery. Also test
+both instruction-only and reference-audio-plus-instruction inference before
+claiming speaker-preserving emotion control.
+
+The instruction ratios follow OmniVoice's [maintainer fine-tuning guidance](https://github.com/k2-fsa/OmniVoice/issues/119),
+which describes using annotated instructions with and without reference audio.
+That guidance is not a Yorùbá emotion-quality result; measure it with the
+smoke, matched synthesis set, and listener review above.
+
+### Change record and deployment status
+
+- Local feature branch: `codex/omnivoice-yoruba-emotion`, created from
+  `codex/omnivoice-yoruba` at `13efe33`.
+- Baseline config and default preparation mode remain unchanged.
+- Emotion mappings, fail-fast label/split checks, per-label audit, tokenization
+  metadata validation, and a separate emotion training config are included.
+- Tests are run locally before the branch is published.
+- The COMA worktree, Slurm jobs, tokenization, GPU smoke, and training have not
+  been executed by this local change. Record the COMA commit, OmniVoice commit,
+  Slurm job IDs, logs, config, and prepared-data audit with the resulting run.
+
 ## Script reference
 
 - `prepare_data.py`: TSV validation, speaker-disjoint split, progress output,
-  chunk manifests, and reproducible dataset audit.
+  chunk manifests, reproducible dataset audit, and optional emotion instructions.
 - `tokenize_chunk.py`: one retryable OmniVoice tokenization attempt with
-  output-count checks and completion marker.
+  output-count and conditioning-metadata checks before its completion marker.
 - `build_data_config.py`: validates all expected chunk outputs before
   creating OmniVoice's train/dev JSON config.
 - `run_training.py`: validates its inputs, starts training, reports status,
