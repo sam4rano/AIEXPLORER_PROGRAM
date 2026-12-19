@@ -17,6 +17,8 @@ class BatchScriptTests(unittest.TestCase):
             self.assertIn("#SBATCH --time=23:30:00", content)
             self.assertIn("set -euo pipefail", content)
             self.assertIn("echo", content)
+            self.assertIn("Python executable not found", content)
+            self.assertIn('"$PYTHON" --version', content)
 
     def test_tokenizer_wrapper_requires_array_task_and_has_single_gpu_limit(self):
         content = (ROOT / "tokenize_chunk.sbatch").read_text(encoding="utf-8")

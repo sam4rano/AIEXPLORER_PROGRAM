@@ -15,6 +15,12 @@ OUTPUT_DIR=${2:?Usage: sbatch prepare_data.sbatch DATA_ROOT OUTPUT_DIR [CHUNK_SI
 CHUNK_SIZE=${3:-5000}
 PYTHON=${PYTHON:-python3}
 
+if [[ "$PYTHON" == */* ]]; then
+  [[ -x "$PYTHON" ]] || { echo "ERROR: Python executable not found: $PYTHON" >&2; exit 2; }
+else
+  command -v "$PYTHON" >/dev/null 2>&1 || { echo "ERROR: Python executable not found on PATH: $PYTHON" >&2; exit 2; }
+fi
+"$PYTHON" --version
 [[ -d "$DATA_ROOT/audio" ]] || { echo "ERROR: audio directory missing: $DATA_ROOT/audio" >&2; exit 2; }
 [[ -f "$DATA_ROOT/line_index_Yoruba.tsv" ]] || {
   echo "ERROR: expected index missing: $DATA_ROOT/line_index_Yoruba.tsv" >&2

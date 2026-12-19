@@ -23,6 +23,12 @@ PERSISTENT_ROOT=${PERSISTENT_ROOT:-$HOME/nobackup}
 PYTHON=${PYTHON:-python3}
 TRAIN_CONFIG=${TRAIN_CONFIG:-$SCRIPT_DIR/config/train_config_finetune_sdpa.json}
 
+if [[ "$PYTHON" == */* ]]; then
+  [[ -x "$PYTHON" ]] || { echo "ERROR: Python executable not found: $PYTHON" >&2; exit 2; }
+else
+  command -v "$PYTHON" >/dev/null 2>&1 || { echo "ERROR: Python executable not found on PATH: $PYTHON" >&2; exit 2; }
+fi
+"$PYTHON" --version
 [[ -d "$OMNIVOICE_DIR/.git" ]] || { echo "ERROR: OmniVoice checkout not found: $OMNIVOICE_DIR" >&2; exit 2; }
 [[ -f "$DATA_CONFIG" ]] || { echo "ERROR: data config not found: $DATA_CONFIG" >&2; exit 2; }
 [[ -f "$TRAIN_CONFIG" ]] || { echo "ERROR: training config not found: $TRAIN_CONFIG" >&2; exit 2; }

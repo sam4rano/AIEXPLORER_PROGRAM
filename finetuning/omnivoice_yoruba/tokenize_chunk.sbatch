@@ -19,6 +19,12 @@ PYTHON=${PYTHON:-python3}
 TOKENIZER_PATH=${TOKENIZER_PATH:-eustlb/higgs-audio-v2-tokenizer}
 WORKERS_PER_GPU=${WORKERS_PER_GPU:-2}
 
+if [[ "$PYTHON" == */* ]]; then
+  [[ -x "$PYTHON" ]] || { echo "ERROR: Python executable not found: $PYTHON" >&2; exit 2; }
+else
+  command -v "$PYTHON" >/dev/null 2>&1 || { echo "ERROR: Python executable not found on PATH: $PYTHON" >&2; exit 2; }
+fi
+"$PYTHON" --version
 [[ "$SPLIT" == train || "$SPLIT" == val ]] || { echo "ERROR: split must be train or val" >&2; exit 2; }
 [[ "${SLURM_ARRAY_TASK_ID:-}" =~ ^[0-9]+$ ]] || {
   echo "ERROR: submit this as a Slurm array job so SLURM_ARRAY_TASK_ID is set" >&2
