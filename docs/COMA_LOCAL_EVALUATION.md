@@ -258,6 +258,39 @@ outputs, including empty text and repetitions. Check language and math
 separately. vLLM documents the per-request control as
 [`thinking_token_budget`](https://docs.vllm.ai/en/stable/features/reasoning_outputs/#thinking-budget-control).
 
+### Completion cap comparison
+
+From the COMA repository root, preview or submit five Slurm jobs with
+
+```bash
+bash scripts/cluster/submit_token_sweep.sh --dry-run
+bash scripts/cluster/submit_token_sweep.sh --submit
+squeue -u "$USER"
+```
+
+Each job evaluates `yo_cot` on both variants, 500 IDs each, at 5,000,
+10,000 and 15,000 maximum generated tokens in sequence. A single server
+is reused for all three caps. Chat models use thinking on without a separate
+thinking cap, so the completion cap is the varying setting. AfriqueGemma
+uses its existing raw completion profile and has no separate thinking control.
+Sunflower uses thinking on for this math comparison. These settings differ
+from older runs that used a 3,000 thinking budget or thinking off.
+
+The launcher requests a 32,768 token context. vLLM must support that context
+for the pinned checkpoint and GPU. Inspect `logs/yor-cap-*-JOBID.out` and
+the run-specific server log if startup fails. A job has the existing 12-hour
+walltime and may need resubmission. To resume, submit the same model and base
+tag with the same environment settings printed in `submit_token_sweep.sh`.
+Do not change settings under an existing tag. Completed responses are reused.
+
+After each job, `paired_reports/<base-tag>/token_sweep_summary.csv` under
+`translated/eval_zeroshot_v1/` contains accuracy, completion, truncation and
+missing-box counts. The summary command returns an error for missing IDs,
+unresolved requests or inconsistent metadata. To regenerate it, run
+`python scripts/cluster/summarize_token_sweep.py BASE_TAG` with the job's base
+tag. Per-cap Excel, CSV, JSONL and paired reports remain available. The
+accuracy column uses all IDs, including truncated responses, as its denominator.
+
 For larger models, run the existing OpenRouter backend from `.venv`:
 
 ```bash

@@ -15,6 +15,15 @@ LIMIT=${3:-1}
 THINKING_MODE=${THINKING_MODE:-}
 THINKING_TOKEN_BUDGET=${THINKING_TOKEN_BUDGET:-}
 LOCAL_API_MODE=${LOCAL_API_MODE:-}
+# Set TOKEN_CAPS to a space separated list to run a completion cap study.
+CAP_STUDY=${TOKEN_CAPS:+yes}
+read -r -a CAPS <<< "${TOKEN_CAPS:-5000}"
+declare -A SEEN_CAPS=()
+for cap in "${CAPS[@]}"; do
+  [[ "$cap" =~ ^[1-9][0-9]{0,4}$ ]] && (( cap <= 32768 )) || { echo 'Invalid completion cap' >&2; exit 1; }
+  [[ -z "${SEEN_CAPS[$cap]:-}" ]] || { echo 'Duplicate completion cap' >&2; exit 1; }
+  SEEN_CAPS[$cap]=1
+done
 if (( $# >= 3 )); then shift 3; else set --; fi
 CONDITIONS=("$@")
 if (( ${#CONDITIONS[@]} == 0 )); then CONDITIONS=(yo_base yo_cot yo_en_cot); fi
@@ -53,6 +62,16 @@ case "$MODEL_ID" in
     ;;
   *) echo 'This launcher supports Qwen3-4B/8B, AfriqueQwen3.5-9B-50Langs-Instruct-v1, Sunflower-Qwen3.5-9B and AfriqueGemma-4B.' >&2; exit 1 ;;
 esac
+if [[ -n ${MODEL_CONTEXT:-} ]]; then
+  [[ "$MODEL_CONTEXT" =~ ^[1-9][0-9]{3,5}$ ]] || { echo 'Invalid MODEL_CONTEXT' >&2; exit 1; }
+  # Replace the profile context while retaining its other serving arguments.
+  adjusted=()
+  for ((i=0; i<${#SERVING_ARGS[@]}; i++)); do
+    if [[ ${SERVING_ARGS[i]} == --max-model-len ]]; then ((i+=1)); continue; fi
+    adjusted+=("${SERVING_ARGS[i]}")
+  done
+  SERVING_ARGS=("${adjusted[@]}" --max-model-len "$MODEL_CONTEXT")
+fi
 THINKING_MODE=${THINKING_MODE:-$PROFILE_THINKING}
 THINKING_TOKEN_BUDGET=${THINKING_TOKEN_BUDGET:-$PROFILE_THINKING_BUDGET}
 LOCAL_API_MODE=${LOCAL_API_MODE:-$PROFILE_API_MODE}
@@ -61,7 +80,13 @@ LOCAL_API_MODE=${LOCAL_API_MODE:-$PROFILE_API_MODE}
 (( LIMIT == 0 || LIMIT <= 125 )) || { echo 'Limit per difficulty must be 0 or at most 125'; exit 1; }
 case "$THINKING_MODE" in on|off|default) ;; *) echo 'THINKING_MODE must be on, off, or default'; exit 1;; esac
 case "$LOCAL_API_MODE" in chat|completion) ;; *) echo 'LOCAL_API_MODE must be chat or completion'; exit 1;; esac
-[[ "$THINKING_TOKEN_BUDGET" =~ ^(0|[1-9][0-9]{0,3})$ ]] && (( THINKING_TOKEN_BUDGET < 5000 )) || { echo 'Thinking budget must be 0-4999'; exit 1; }
+[[ "$THINKING_TOKEN_BUDGET" =~ ^(0|[1-9][0-9]{0,4})$ ]] || { echo 'Invalid thinking budget'; exit 1; }
+for cap in "${CAPS[@]}"; do
+  (( THINKING_TOKEN_BUDGET < cap )) || { echo 'Thinking budget must be below every completion cap' >&2; exit 1; }
+  if [[ -n ${MODEL_CONTEXT:-} ]]; then
+    (( cap < MODEL_CONTEXT )) || { echo 'Completion cap must be below model context' >&2; exit 1; }
+  fi
+done
 if [[ "$THINKING_MODE" == off ]]; then THINKING_TOKEN_BUDGET=0; fi
 if [[ "$LOCAL_API_MODE" == completion && ( "$THINKING_MODE" != default || "$THINKING_TOKEN_BUDGET" != 0 ) ]]; then
   echo 'Raw completion mode does not support chat-template thinking controls' >&2
@@ -109,6 +134,10 @@ done
 (( ready == 1 )) || { echo 'Model startup timed out'; exit 1; }
 LIMIT_ARGS=()
 if (( LIMIT > 0 )); then LIMIT_ARGS=(--limit "$LIMIT"); fi
+for MAX_TOKENS in "${CAPS[@]}"; do
+  EVAL_TAG=$RUN_TAG
+  if [[ -n $CAP_STUDY ]]; then EVAL_TAG="${RUN_TAG}-t${MAX_TOKENS}"; fi
+  echo "Evaluating $EVAL_TAG with max_tokens=$MAX_TOKENS thinking=$THINKING_MODE thinking_budget=$THINKING_TOKEN_BUDGET"
 for condition in "${CONDITIONS[@]}"; do
   VARIANT=both
   case "$condition" in en_base|en_cot|yo_backtranslated) VARIANT=words ;; esac
@@ -116,12 +145,16 @@ for condition in "${CONDITIONS[@]}"; do
     --model "local:${MODEL_ID##*/}" --local-base-url "http://127.0.0.1:$PORT/v1" \
     --local-artifact "$MODEL_ID@$MODEL_REV $PRECISION_LABEL" --local-thinking "$THINKING_MODE" \
     --local-api-mode "$LOCAL_API_MODE" \
-    --variant "$VARIANT" --condition "$condition" --run-tag "$RUN_TAG" \
-    --temperature 0.1 --max-tokens 5000 --thinking-token-budget "$THINKING_TOKEN_BUDGET" \
+    --variant "$VARIANT" --condition "$condition" --run-tag "$EVAL_TAG" \
+    --temperature 0.1 --max-tokens "$MAX_TOKENS" --thinking-token-budget "$THINKING_TOKEN_BUDGET" \
     --concurrency 4 --sleep 0 \
     "${LIMIT_ARGS[@]}"
 done
 if (( LIMIT > 0 )); then
   .venv/bin/python scripts/cluster/check_eval_smoke.py \
-    "$RUN_TAG" "$LIMIT" --max-tokens 5000 "${CONDITIONS[@]}"
+    "$EVAL_TAG" "$LIMIT" --max-tokens "$MAX_TOKENS" "${CONDITIONS[@]}"
+fi
+done
+if [[ ${TOKEN_CAPS:-} == '5000 10000 15000' && ${#CONDITIONS[@]} == 1 && ${CONDITIONS[0]} == yo_cot && $LIMIT == 0 ]]; then
+  .venv/bin/python scripts/cluster/summarize_token_sweep.py "$RUN_TAG"
 fi
