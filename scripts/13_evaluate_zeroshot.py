@@ -248,22 +248,35 @@ def call_model(entry: dict, prompt: str, max_tokens: int, temperature: float) ->
             return {"content": choice.text or "", "reasoning": "",
                     "finish_reason": choice.finish_reason, "usage": _usage(resp),
                     "served_model": getattr(resp, "model", None) or spec, "provider": "local"}
-        if api_mode != "chat":
+        if api_mode not in {"chat", "tiny-aya-chat"}:
             raise ValueError(f"Unsupported local API mode: {api_mode}")
         extra = {}
         if entry.get("thinking") != "default":
             extra["chat_template_kwargs"] = {"enable_thinking": entry["thinking"] == "on"}
         if entry.get("thinking_token_budget") is not None:
             extra["thinking_token_budget"] = entry["thinking_token_budget"]
+        if api_mode == "tiny-aya-chat":
+            # Tiny Aya uses its own response delimiters. Keep them in the
+            # output so an unfinished thinking block cannot be scored as an answer.
+            extra["skip_special_tokens"] = False
         kwargs = {"reasoning_effort": effort} if effort else {}
         resp = client.chat.completions.create(
             model=spec, messages=[{"role": "user", "content": prompt}],
             max_tokens=max_tokens, temperature=temperature, extra_body=extra, **kwargs)
         choice = resp.choices[0]
         msg = choice.message
-        return {"content": msg.content or "", "reasoning": getattr(msg, "reasoning_content", None)
-                or getattr(msg, "reasoning", None) or "", "finish_reason": choice.finish_reason,
-                "usage": _usage(resp), "served_model": resp.model, "provider": "local"}
+        content = msg.content or ""
+        reasoning = getattr(msg, "reasoning_content", None) or getattr(msg, "reasoning", None) or ""
+        raw = None
+        if api_mode == "tiny-aya-chat":
+            raw = content
+            before, marker, final = raw.partition("<|START_RESPONSE|>")
+            reasoning = before.split("<|END_THINKING|>", 1)[0].strip()
+            reasoning = reasoning.removeprefix("<|START_THINKING|>").strip()
+            content = final.split("<|END_RESPONSE|>", 1)[0].strip() if marker else ""
+        return {"content": content, "reasoning": reasoning, "raw_response": raw,
+                "finish_reason": choice.finish_reason, "usage": _usage(resp),
+                "served_model": resp.model, "provider": "local"}
     if backend == "hf":
         return call_hf(spec, prompt, effort, max_tokens, temperature)
     if backend == "openrouter":
@@ -394,6 +407,7 @@ def run_one(key: str, entry: dict, q: dict, args) -> dict:
             "data_variant": DATA_VARIANT,
             "dataset_sha256": DATASET_SHA256, "question_field": q.get("question_field"),
             "prompt": prompt, "response": out["content"], "reasoning": out["reasoning"],
+            **({"raw_response": out["raw_response"]} if out.get("raw_response") is not None else {}),
             "expected_answer": q["answer"], "extracted": extracted,
             "correct": is_correct(extracted, q["answer"]),
             "truncated": out.get("finish_reason") == "length",
@@ -577,7 +591,7 @@ def main():
     targets.add_argument("--group", choices=list(GROUPS), help="Model group to run")
     ap.add_argument("--local-base-url", default="http://127.0.0.1:8000/v1")
     ap.add_argument("--local-artifact", help="Exact checkpoint revision and precision/quantization for local runs")
-    ap.add_argument("--local-api-mode", choices=("chat", "completion"), default="chat",
+    ap.add_argument("--local-api-mode", choices=("chat", "completion", "tiny-aya-chat"), default="chat",
                     help="Local endpoint mode; completion sends the built prompt as raw text")
     ap.add_argument("--local-thinking", choices=("default", "on", "off"), default="default")
     ap.add_argument("--thinking-token-budget", type=int, default=0,

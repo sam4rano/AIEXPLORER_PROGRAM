@@ -95,3 +95,93 @@ untouched during training. After selecting the checkpoint, evaluate it once on
 that held-out test split and compare with the base model using matched prompts,
 decoding settings and answer scoring. `run_prompt.py` can load a full checkpoint
 with `--base-model path/to/run/model` and `--no-4bit`.
+
+## Compare the base and full model at 5k, 10k and 15k tokens
+
+The evaluation uses the same `yo_cot` benchmark, both variants, temperature
+0.1 and thinking enabled. Each cap includes thinking and final answer tokens.
+The launcher serves the exported model with vLLM and extracts text inside
+Tiny Aya's response markers for scoring. Raw generated text is saved in JSONL.
+The original training targets contain answers only, so inspect reasoning length
+and language alongside accuracy. The 10,025-row DeepMath test split is a
+separate evaluation from this PolyMath benchmark.
+
+On COMA, start in the repository root on the study branch. The commands use
+the existing `.venv` vLLM evaluation environment and gated Hugging Face access.
+Check the environment and identify the actual training directory first.
+
+```bash
+git status --short --branch
+mkdir -p logs
+find finetuning/tiny_aya_l2_thinker/runs -name full_training_config.json -print
+.venv/bin/python -c 'import openai, openpyxl, huggingface_hub; print("Evaluation dependencies available")'
+.venv/bin/vllm --version
+```
+
+Set `AYA_RUN` to the actual training run directory, the parent of
+`full_training_config.json`. If training has started, use that directory for
+both evaluations. It pins the original model revision to the training revision.
+
+```bash
+AYA_RUN=finetuning/tiny_aya_l2_thinker/runs/tiny-aya-full-yoruba-v1
+```
+
+First submit a small check for the base model. The last argument selects one
+question per difficulty, per variant, at each cap.
+
+```bash
+sbatch finetuning/tiny_aya_l2_thinker/eval_token_sweep.sbatch \
+  base tiny-aya-cap-smoke-v1 "$AYA_RUN" 1
+squeue -u "$USER"
+```
+
+Inspect `logs/tiny-aya-cap-JOBID.out` using the submitted job ID. Inspect the
+summary under `translated/eval_zeroshot_v1/paired_reports/tiny-aya-cap-smoke-v1-base/`.
+The JSONL files contain `response`, `reasoning` and `raw_response`. Confirm
+the server retained Tiny Aya's markers and that answers appear in `response`.
+If all responses lack markers, inspect the server log and raw output before
+launching the full evaluation. Missing answers and truncations are also model
+outcomes and are retained in the reports.
+
+Submit the full base evaluation with a separate study tag.
+
+```bash
+sbatch finetuning/tiny_aya_l2_thinker/eval_token_sweep.sbatch \
+  base tiny-aya-capstudy-v1 "$AYA_RUN" 0
+```
+
+After training finishes and its log says `Saved full model and tokenizer`,
+submit the full checkpoint evaluation using the same study tag. You can
+also smoke check it first with role `full`, study `tiny-aya-cap-smoke-v1`
+and limit `1`.
+
+```bash
+sbatch finetuning/tiny_aya_l2_thinker/eval_token_sweep.sbatch \
+  full tiny-aya-capstudy-v1 "$AYA_RUN" 0
+squeue -u "$USER"
+```
+
+Each job runs the three caps in sequence. It writes separate reports and
+resumes saved responses if the 12-hour allocation ends. Resubmit the same
+command with the same study tag to resume. The full checkpoint is fingerprinted
+and changes to the saved model or tokenizer invalidate a resume.
+
+When both jobs finish, generate the paired comparison.
+
+```bash
+.venv/bin/python finetuning/tiny_aya_l2_thinker/compare_token_sweep.py tiny-aya-capstudy-v1
+cat translated/eval_zeroshot_v1/paired_reports/tiny-aya-capstudy-v1-before-after/comparison.csv
+```
+
+For the small check, use `tiny-aya-cap-smoke-v1 --expected 4` with the
+comparison script after both smoke jobs finish. The comparison checks paired
+IDs, prompts, settings and base revision. It also writes `paired_predictions.csv`
+with per-question changes. Report accuracy, DW-ACC, truncation and missing
+answers for each variant and cap. Review language and mathematical validity
+from the saved responses.
+
+If no training run exists yet, use `-` in place of `"$AYA_RUN"` for the base
+job. It pins the Hub revision in `logs/<study>-base-revision.txt`. Start full
+training with `--revision "$(cat logs/tiny-aya-capstudy-v1-base-revision.txt)"`
+to ensure it uses that same revision. Use the actual training directory for
+the later `full` evaluation.
