@@ -29,6 +29,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--revision", help="Immutable Hub commit for model and tokenizer")
     parser.add_argument("--validate-data-only", action="store_true",
                         help="Verify source/split hashes, counts, IDs, and prompt leakage; do not train")
+    parser.add_argument("--validate-tokenization-only", action="store_true",
+                        help="Check tokenizer boundaries and lengths on selected rows on CPU; no model or GPU")
     parser.add_argument("--max-train-samples", type=int, default=0, help="Smoke-only cap; 0 uses all 80,780 train rows")
     parser.add_argument("--max-eval-samples", type=int, default=0, help="Smoke-only cap; 0 uses all 10,190 validation rows")
     parser.add_argument("--max-seq-length", type=int, default=4096)
@@ -92,7 +94,7 @@ def main() -> None:
     resume = args.resume_from_checkpoint
     out = args.output_dir
     config_path = out / "full_training_config.json"
-    if resume:
+    if resume and not args.validate_tokenization_only:
         if (resume.resolve().parent != out.resolve() or not re.fullmatch(r"checkpoint-\d+", resume.name)
                 or not all((resume / f).is_file() for f in (
                     "trainer_state.json", "optimizer.pt", "scheduler.pt", "rng_state.pth"))
@@ -101,7 +103,7 @@ def main() -> None:
             raise SystemExit("Resume requires an intact checkpoint in this unfinished run directory")
         previous = json.loads(config_path.read_text(encoding="utf-8"))
         args.revision = args.revision or previous["revision"]
-    elif out.exists() and any(out.iterdir()):
+    elif not args.validate_tokenization_only and out.exists() and any(out.iterdir()):
         raise SystemExit("Use an empty output directory for a new run")
 
     import torch
@@ -110,7 +112,9 @@ def main() -> None:
     from transformers import (AutoModelForCausalLM, AutoTokenizer, Trainer,
                               TrainerCallback, TrainingArguments, set_seed)
 
-    if not torch.cuda.is_available() or torch.cuda.device_count() != 1 or int(os.getenv("WORLD_SIZE", "1")) != 1:
+    if not args.validate_tokenization_only and (
+            not torch.cuda.is_available() or torch.cuda.device_count() != 1
+            or int(os.getenv("WORLD_SIZE", "1")) != 1):
         raise SystemExit("Full fine-tuning requires one visible CUDA GPU and one process")
     set_seed(args.seed)
     args.revision = args.revision or model_info(args.model_id).sha
@@ -153,6 +157,23 @@ def main() -> None:
         if len(ids) > args.max_seq_length:
             return None
         return {"input_ids": ids, "attention_mask": [1] * len(ids), "labels": [-100] * n + ids[n:]}
+
+    if args.validate_tokenization_only:
+        overlength = 0
+        for split in ("train", "validation"):
+            rejected_count = 0
+            for index, row in enumerate(selected[split], 1):
+                if tokenize_example(row) is None:
+                    rejected_count += 1
+                if index % 10000 == 0:
+                    print(f"{split}: checked {index} rows", flush=True)
+            overlength += rejected_count
+            print(f"{split}: {len(selected[split])} checked, {rejected_count} overlength")
+        print(f"Tokenizer boundary checks passed for selected rows; revision={args.revision}")
+        if overlength:
+            raise SystemExit("Overlength rows found; increase --max-seq-length before training.")
+        print("Tokenization validation passed; no model was loaded and no training started.")
+        return
 
     # Build the final ID lists before writing anything to an existing run.
     retained, rejected = {}, {}

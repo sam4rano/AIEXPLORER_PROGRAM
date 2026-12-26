@@ -53,6 +53,24 @@ Check the frozen split on CPU first:
   --validate-data-only
 ```
 
+Before allocating a GPU, check the actual chat template and answer masks on
+the same rows as the smoke. This loads the tokenizer from Hugging Face and
+uses CPU only. Use the same pinned revision for validation and training.
+
+```bash
+AYA_REV=$(.venv-tiny-aya/bin/python -c 'from huggingface_hub import model_info; print(model_info("CohereLabs/tiny-aya-l2-thinker").sha)')
+.venv-tiny-aya/bin/python finetuning/tiny_aya_l2_thinker/train_full.py \
+  --validate-tokenization-only --revision "$AYA_REV" \
+  --max-train-samples 128 --max-eval-samples 32
+```
+
+Remove the two sample limits to check every training and validation row.
+This checks the same generation boundary, prompt masking and sequence lengths
+used by training. The original failure at `deepmath_000000` came from an
+empty thinking field being omitted by the chat template. The trainer now
+uses a whitespace-only thinking field and checks the rendered boundary.
+The GPU smoke still needs to verify loss, optimizer and checkpoint loading.
+
 Then submit a bounded smoke. It still updates every model parameter, but uses
 128 train rows and 32 validation rows to confirm loading, the loss path,
 checkpoint writing and inference:
@@ -61,7 +79,7 @@ checkpoint writing and inference:
 mkdir -p logs
 sbatch finetuning/tiny_aya_l2_thinker/train_full.sbatch \
   tiny-aya-full-smoke --max-train-samples 128 --max-eval-samples 32 \
-  --eval-save-steps 2 --num-train-epochs 1
+  --eval-save-steps 2 --num-train-epochs 1 --revision "$AYA_REV"
 ```
 
 Inspect `logs/tiny-aya-full-JOBID.out`. Confirm the trainable/total parameter
@@ -143,12 +161,28 @@ If all responses lack markers, inspect the server log and raw output before
 launching the full evaluation. Missing answers and truncations are also model
 outcomes and are retained in the reports.
 
-Submit the full base evaluation with a separate study tag.
+To check whether the base evaluation has completed, inspect its summary:
 
 ```bash
-sbatch finetuning/tiny_aya_l2_thinker/eval_token_sweep.sbatch \
-  base tiny-aya-capstudy-v1 "$AYA_RUN" 0
+find translated/eval_zeroshot_v1/paired_reports \
+  -path '*tiny-aya*-base/token_sweep_summary.csv' -print -exec cat {} \;
+squeue -u "$USER" --name=tiny-aya-cap
+ls -lt logs/tiny-aya-cap-*.out
 ```
+
+A complete base sweep has six rows, with 500 predictions and zero request
+errors per row. If no summary exists, inspect the matching log for progress
+or errors. A base run can proceed before training. Submit it with the same
+revision used for training and a fresh study tag:
+
+```bash
+AYA_BASE_REVISION="$AYA_REV" sbatch --export=ALL \
+  finetuning/tiny_aya_l2_thinker/eval_token_sweep.sbatch \
+  base tiny-aya-capstudy-v1 - 0
+```
+
+If the base study was already submitted, inspect its revision file and reuse
+that revision for training. Avoid a duplicate active submission.
 
 After training finishes and its log says `Saved full model and tokenizer`,
 submit the full checkpoint evaluation using the same study tag. You can
