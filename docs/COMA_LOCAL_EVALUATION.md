@@ -389,3 +389,49 @@ python scripts/13_evaluate_zeroshot.py --model ministral-3-14b-reasoning \
   --variant both --condition yo_base --max-tokens 5000 --temperature 0.1 \
   --concurrency 4 --run-tag paired-ministral-5k
 ```
+
+### Next five local models
+
+The launcher includes serving profiles for Nemotron Cascade 14B Thinking,
+Ministral 3 14B Reasoning, GPT-OSS 20B, Gemma 4 31B IT and Qwen3.8 27B.
+These profiles are prepared for vLLM and still require a COMA GPU smoke.
+The smoke uses both paired variants, all four difficulty levels and all three
+completion caps. The full run uses 500 items per variant per cap, with one
+Slurm allocation per model. Run from the repository root after pulling the
+`codex/yor-token-cap-study` branch.
+
+```bash
+bash scripts/cluster/submit_next_five.sh --dry-run
+bash scripts/cluster/submit_next_five.sh --smoke
+squeue -u "$USER"
+ls -lt logs/yor-cap-*.out | head
+```
+
+Inspect each smoke's Slurm output and corresponding
+`logs/<run-tag>-server-<job-id>.log`. Verify both variants and all caps
+produced reports, no request errors occurred, and final answers and language
+are suitable. Truncation and missing boxes are model outcomes and are
+recorded in the smoke warnings. A server startup failure needs investigation
+before a full run. Gemma may require Hugging Face access and acceptance of
+its terms. Ensure sufficient shared cache space and an installed vLLM version
+supporting the model architecture and named reasoning parser. The allocated
+GPU type and available VRAM can vary. The 32,768-token context includes both
+prompt and completion tokens.
+
+After reviewing the smoke:
+
+```bash
+bash scripts/cluster/submit_next_five.sh --submit
+squeue -u "$USER"
+```
+
+The script prints each submitted job ID. Use
+`scontrol show job -o JOBID` to locate stdout and
+`tail -n 80 logs/yor-cap-MODELKEY-JOBID.out` to inspect progress.
+Each completed full run writes a `token_sweep_summary.csv` under
+`translated/eval_zeroshot_v1/paired_reports/<run-tag>/`. The summary
+validates paired IDs and metadata. Reuse the same tag to resume a failed
+evaluation with the same configuration. Do not submit duplicate active jobs
+for the same tag. A 12-hour allocation may be insufficient for a full sweep;
+inspect the log and resubmit if it times out. Revisions are pinned in the
+run's revision file. No GPU compatibility is established by the dry run.

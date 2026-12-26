@@ -60,7 +60,44 @@ case "$MODEL_ID" in
     PROFILE_API_MODE=completion
     PRECISION_LABEL=BF16
     ;;
-  *) echo 'This launcher supports Qwen3-4B/8B, AfriqueQwen3.5-9B-50Langs-Instruct-v1, Sunflower-Qwen3.5-9B and AfriqueGemma-4B.' >&2; exit 1 ;;
+  nvidia/Nemotron-Cascade-14B-Thinking)
+    # Its chat template adds the required /think suffix when enabled.
+    SERVING_ARGS=(--max-model-len 32768 --reasoning-parser qwen3)
+    PROFILE_THINKING=on
+    PROFILE_THINKING_BUDGET=0
+    PROFILE_API_MODE=chat
+    PRECISION_LABEL=BF16
+    ;;
+  mistralai/Ministral-3-14B-Reasoning-2512)
+    SERVING_ARGS=(--max-model-len 32768 --tokenizer-mode mistral --config-format mistral --load-format mistral --reasoning-parser mistral)
+    PROFILE_THINKING=default
+    PROFILE_THINKING_BUDGET=0
+    PROFILE_API_MODE=chat
+    PRECISION_LABEL=BF16
+    ;;
+  openai/gpt-oss-20b)
+    # The checkpoint supplies its native MXFP4 weights and Harmony template.
+    SERVING_ARGS=(--max-model-len 32768 --reasoning-parser openai_gptoss)
+    PROFILE_THINKING=default
+    PROFILE_THINKING_BUDGET=0
+    PROFILE_API_MODE=chat
+    PRECISION_LABEL=MXFP4
+    ;;
+  google/gemma-4-31B-it)
+    SERVING_ARGS=(--max-model-len 32768 --reasoning-parser gemma4)
+    PROFILE_THINKING=on
+    PROFILE_THINKING_BUDGET=0
+    PROFILE_API_MODE=chat
+    PRECISION_LABEL=BF16
+    ;;
+  Qwen/Qwen3.8-27B)
+    SERVING_ARGS=(--max-model-len 32768 --language-model-only --reasoning-parser qwen3)
+    PROFILE_THINKING=on
+    PROFILE_THINKING_BUDGET=0
+    PROFILE_API_MODE=chat
+    PRECISION_LABEL=BF16
+    ;;
+  *) echo "Unsupported local model: $MODEL_ID; see scripts/cluster/submit_next_five.sh" >&2; exit 1 ;;
 esac
 if [[ -n ${MODEL_CONTEXT:-} ]]; then
   [[ "$MODEL_CONTEXT" =~ ^[1-9][0-9]{3,5}$ ]] || { echo 'Invalid MODEL_CONTEXT' >&2; exit 1; }
@@ -119,6 +156,7 @@ PORT=$(.venv/bin/python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1
   --dtype bfloat16 --gpu-memory-utilization 0.85 "${SERVING_ARGS[@]}" \
   > "logs/${RUN_TAG}-server-${SLURM_JOB_ID}.log" 2>&1 &
 SERVER_PID=$!
+echo "Server log: logs/${RUN_TAG}-server-${SLURM_JOB_ID}.log"
 cleanup() {
   kill "$SERVER_PID" 2>/dev/null || true
   wait "$SERVER_PID" 2>/dev/null || true
