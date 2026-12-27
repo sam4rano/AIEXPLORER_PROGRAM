@@ -207,7 +207,7 @@ def main() -> None:
             f"Rejected train={len(rejected['train'])}, validation={len(rejected['validation'])}. "
             "Increase --max-seq-length and rerun with a fresh output directory."
         )
-    del selected, splits
+    del selected
     compute_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     config = {k: v for k, v in vars(args).items() if k not in {
         "resume_from_checkpoint", "output_dir", "data_dir"}}
