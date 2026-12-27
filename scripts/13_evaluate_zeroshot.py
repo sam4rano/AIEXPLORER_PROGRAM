@@ -34,6 +34,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from math_protocol import (CONDITIONS, PROMPT_VERSION, SCORER_VERSION, build_prompt,
                            extract_boxed, is_correct, load_records, rescore)
+from few_shot_protocol import load_examples, render_prompt, validate_separation
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
@@ -364,8 +365,21 @@ def load_done(path: Path) -> set[str]:
     return {r["id"] for r in load_records(path) if not r.get("error")}
 
 
+def prompt_version(args):
+    if getattr(args, "few_shot_sha256", None):
+        return f"{PROMPT_VERSION}+fewshot-{args.few_shot_language}-{args.few_shot_sha256}"
+    return PROMPT_VERSION
+
+
+def prompt_for(q, args):
+    base = build_prompt(q, args.condition)
+    if getattr(args, "few_shot_examples", None):
+        return render_prompt(base, args.few_shot_examples, args.few_shot_language)
+    return base
+
+
 def run_one(key: str, entry: dict, q: dict, args) -> dict:
-    prompt = build_prompt(q, args.condition)
+    prompt = prompt_for(q, args)
     language = "english" if args.condition in {"yo_backtranslated", "en_base", "en_cot"} else "yoruba"
     requested_response_language = {
         "yo_cot": "yoruba", "yo_en_cot": "english", "en_cot": "english",
@@ -388,7 +402,7 @@ def run_one(key: str, entry: dict, q: dict, args) -> dict:
             "thinking_token_budget": entry.get("thinking_token_budget"),
             "reasoning_token_budget": entry.get("reasoning_token_budget"),
             "reasoning_budget_mode": entry.get("reasoning_budget_mode"),
-            "condition": args.condition, "prompt_version": PROMPT_VERSION,
+            "condition": args.condition, "prompt_version": prompt_version(args),
             "scorer_version": SCORER_VERSION, "sample_limit": args.limit,
             "temperature": args.temperature, "reasoning_effort": entry.get("effort"),
             "data_variant": DATA_VARIANT,
@@ -413,7 +427,7 @@ def run_one(key: str, entry: dict, q: dict, args) -> dict:
             "thinking_token_budget": entry.get("thinking_token_budget"),
             "reasoning_token_budget": entry.get("reasoning_token_budget"),
             "reasoning_budget_mode": entry.get("reasoning_budget_mode"),
-            "condition": args.condition, "prompt_version": PROMPT_VERSION,
+            "condition": args.condition, "prompt_version": prompt_version(args),
             "scorer_version": SCORER_VERSION, "sample_limit": args.limit,
             "temperature": args.temperature, "reasoning_effort": entry.get("effort"),
             "data_variant": DATA_VARIANT,
@@ -444,9 +458,9 @@ def validate_inputs(records, questions, key, entry, args):
         if not q or any(r.get(k) != value for k, value in {
             "model_key": key, "model": entry["model"], "backend": entry["backend"],
             "local_api_mode": entry.get("api_mode") if entry["backend"] == "local" else None,
-            "condition": args.condition, "prompt_version": PROMPT_VERSION,
+            "condition": args.condition, "prompt_version": prompt_version(args),
             "data_variant": DATA_VARIANT, "dataset_sha256": DATASET_SHA256,
-            "prompt": build_prompt(q, args.condition), "split": q["split"],
+            "prompt": prompt_for(q, args), "split": q["split"],
             "expected_answer": q["answer"], "question_field": q["question_field"],
         }.items()):
             raise SystemExit(f"{key}/{r['id']}: saved record differs from requested benchmark or model")
@@ -550,9 +564,10 @@ def summarize(key: str, records: list[dict]) -> dict:
 
 
 def print_report(summaries: list[dict], max_tokens: int, temperature: float,
-                 reasoning_effort: str | None, thinking_token_budget: int | None):
+                 reasoning_effort: str | None, thinking_token_budget: int | None,
+                 few_shot: bool = False):
     print(f"\n{'=' * 92}")
-    print("YORÙBÁ POLYMATH ZERO-SHOT REPORT")
+    print("YORÙBÁ POLYMATH FEW-SHOT REPORT" if few_shot else "YORÙBÁ POLYMATH ZERO-SHOT REPORT")
     print(f"temperature={temperature}  max_completion_tokens={max_tokens}  "
           f"reasoning_effort={reasoning_effort or 'provider-default'}  "
           f"thinking_token_budget={thinking_token_budget if thinking_token_budget is not None else 'none'}")
@@ -586,6 +601,9 @@ def main():
                     help="Optional OpenRouter reasoning cap; checked against live model capabilities")
     ap.add_argument("--condition", required=True, choices=CONDITIONS,
                     help="Prompt/data condition; outputs are isolated by condition and dataset hash")
+    ap.add_argument("--few-shot-file", type=Path, help="Optional JSON worked demonstrations for yo_cot")
+    ap.add_argument("--few-shot-language", choices=("yoruba", "english"),
+                    help="Language of demonstration solutions; final response still follows yo_cot")
     ap.add_argument("--run-tag", default="main",
                     help="Output namespace (use a distinct tag such as smoke-20261017 for smoke checks)")
     ap.add_argument("--limit", type=int, help="Questions per difficulty level (smoke tests)")
@@ -603,6 +621,15 @@ def main():
     ap.add_argument("--score-only", action="store_true", help="Rescore results, no API calls")
     ap.add_argument("--dry-run", action="store_true", help="Show plan without calling APIs")
     args = ap.parse_args()
+    if bool(args.few_shot_file) != bool(args.few_shot_language):
+        ap.error("Provide both --few-shot-file and --few-shot-language")
+    if args.few_shot_file:
+        if args.condition != "yo_cot" or args.run_tag == "main":
+            ap.error("Few-shot runs require yo_cot and a distinct --run-tag")
+        try:
+            args.few_shot_examples, args.few_shot_sha256 = load_examples(args.few_shot_file)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            ap.error(f"Invalid few-shot file: {exc}")
     if args.run_tag in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9._-]+", args.run_tag):
         ap.error("--run-tag may contain only letters, numbers, period, underscore, and hyphen")
 
@@ -656,6 +683,11 @@ def main():
     prepared = {}
     for variant in variants:
         DATA_VARIANT = variant
+        if args.few_shot_file:
+            try:
+                validate_separation(args.few_shot_examples, load_questions(args.condition))
+            except ValueError as exc:
+                ap.error(str(exc))
         questions = load_questions(args.condition, limit=args.limit)
         digest = hashlib.sha256(dataset_for(args.condition).read_bytes())
         if variant == "yor_num_mixed_v1":
@@ -735,7 +767,7 @@ def evaluate_variant(args, models, questions):
                         "scorer_version": SCORER_VERSION, "model_settings": settings,
                         "reasoning_effort": effort,
                         "condition": args.condition, "run_tag": args.run_tag,
-                        "prompt_version": PROMPT_VERSION,
+                        "prompt_version": prompt_version(args),
                         "thinking_token_budget": thinking,
                         "reasoning_token_budgets": reasoning_budgets,
                         "data_variant": DATA_VARIANT,
@@ -749,7 +781,8 @@ def evaluate_variant(args, models, questions):
         json.dump(results, f, indent=2, ensure_ascii=False)
     from eval_reports import export_reports
     export_reports(out_path.parent, all_records, len(questions))
-    print_report(summaries, max_tokens, temperature, effort, thinking)
+    print_report(summaries, max_tokens, temperature, effort, thinking,
+                 bool(getattr(args, "few_shot_sha256", None)))
     print(f"\nSummary: {out_path}")
     return all_records
 

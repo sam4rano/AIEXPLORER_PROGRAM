@@ -109,6 +109,16 @@ done
 (( ready == 1 )) || { echo 'Model startup timed out'; exit 1; }
 LIMIT_ARGS=()
 if (( LIMIT > 0 )); then LIMIT_ARGS=(--limit "$LIMIT"); fi
+FEW_SHOT_ARGS=()
+if [[ -n ${FEW_SHOT_FILE:-} || -n ${FEW_SHOT_LANGUAGE:-} ]]; then
+  [[ -f ${FEW_SHOT_FILE:-} && ( ${FEW_SHOT_LANGUAGE:-} == yoruba || ${FEW_SHOT_LANGUAGE:-} == english ) ]] || {
+    echo 'Set an existing FEW_SHOT_FILE and FEW_SHOT_LANGUAGE=yoruba|english' >&2; exit 1;
+  }
+  [[ ${#CONDITIONS[@]} == 1 && ${CONDITIONS[0]} == yo_cot ]] || {
+    echo 'Few-shot runs require only yo_cot' >&2; exit 1;
+  }
+  FEW_SHOT_ARGS=(--few-shot-file "$FEW_SHOT_FILE" --few-shot-language "$FEW_SHOT_LANGUAGE")
+fi
 for condition in "${CONDITIONS[@]}"; do
   VARIANT=both
   case "$condition" in en_base|en_cot|yo_backtranslated) VARIANT=words ;; esac
@@ -119,6 +129,7 @@ for condition in "${CONDITIONS[@]}"; do
     --variant "$VARIANT" --condition "$condition" --run-tag "$RUN_TAG" \
     --temperature 0.1 --max-tokens 5000 --thinking-token-budget "$THINKING_TOKEN_BUDGET" \
     --concurrency 4 --sleep 0 \
+    "${FEW_SHOT_ARGS[@]}" \
     "${LIMIT_ARGS[@]}"
 done
 if (( LIMIT > 0 )); then

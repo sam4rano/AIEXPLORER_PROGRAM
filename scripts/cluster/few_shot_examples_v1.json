@@ -1,0 +1,21 @@
+{
+  "version": "synthetic-pilot-v1",
+  "review_status": "Unreviewed Yoruba draft. Obtain language and mathematical review before confirmatory use.",
+  "provenance": "Original synthetic examples written for this pilot; not benchmark questions.",
+  "examples": [
+    {
+      "id": "synthetic-mango-01",
+      "question_yoruba": "Adé ní máńgòrò mẹ́jọ. Ó fún Bísí ní mẹ́ta. Mélòó ló kù fún Adé?",
+      "solution_yoruba": "Yọ mẹ́ta kúrò nínú mẹ́jọ. 8 - 3 = 5, nítorí náà márùn-ún ló kù.",
+      "solution_english": "Subtract three from eight. 8 - 3 = 5, so five remain.",
+      "answer": "5"
+    },
+    {
+      "id": "synthetic-linear-02",
+      "question_yoruba": "Tí 3x + 4 = 25, kí ni iye x?",
+      "solution_yoruba": "Yọ 4 kúrò ní ẹ̀gbẹ́ méjèèjì, ó kù 3x = 21. Pín pẹ̀lú 3, ó sì jẹ́ x = 7.",
+      "solution_english": "Subtract 4 from both sides to get 3x = 21. Divide by 3 to get x = 7.",
+      "answer": "7"
+    }
+  ]
+}
